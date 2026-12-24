@@ -3,10 +3,10 @@
 **Up to four raccoons. One trench coat. Zero suspicion.**
 
 A co-op friendslop party heist that runs in the browser. You and your friends
-are raccoons stacked in a trench coat, gatecrashing the Pemberton soirée. Steal
-the silverware, feed the head some shrimp, make small talk, and above all **do
-not fall over**, because if you do, the guy bursts into raccoons in the middle
-of the ballroom.
+are raccoons stacked in a trench coat, gatecrashing fancy parties. Steal the
+silverware, feed the head some shrimp, make small talk, and above all **do not
+fall over**, because if you do, the guy bursts into raccoons in the middle of
+the ballroom.
 
 ## How it plays
 
@@ -30,6 +30,38 @@ With two or three players the parts are shared out. Alone, you are the whole guy
 - **The dance floor** forgives any amount of flailing.
 - **Fill the quota** and walk out of the front door for a harder night.
 
+## Four venues
+
+The host picks the gig. Each one plays differently.
+
+| Venue | What's different |
+| --- | --- |
+| **The Pemberton Soirée** | A buffet, a piano, a dance floor and THE DIAMOND. Start here. |
+| **Museum of Very Old Things** | Blinking laser tripwires (hop or wait), a T-Rex that collapses if you walk into it, and an idol on a pressure plate: put something in its place or set off the alarm. |
+| **S.S. Snooty** | The deck rolls and big waves hit. Lean, or spill. Somebody will spin the ship's wheel. Steal the captain's hat. |
+| **The Lucky Paw** | Sweeping security cameras (a raccoon can cut the power), slot machines that eat the crew's takings, and a vault that stays open only while a button is weighed down. |
+
+## Party games
+
+Every so often the party interrupts the heist: **photo time** (freeze and say
+cheese), **musical statues** (do not move), **a toast** (raise a drink high),
+**a dance craze** (now you *have* to flail) and **power cuts** (nobody can see a
+thing, go nuts).
+
+## The black market
+
+The crew keeps what it steals (half, after a bad night), and anyone can spend
+it, which is the problem. Open it from the results screen, or press **B** in the
+alley.
+
+- **Upgrades:** steadier spine, longer arms, soundproof knees, faster shoes,
+  thicker fur and more.
+- **Gadgets** (Z to use, X to switch): banana peels, stink bombs, wind-up mice
+  and spare moustaches.
+- **Wardrobe:** hats and coat colours for the guy.
+
+Progress is saved in the host's browser.
+
 ## Controls
 
 | | |
@@ -43,6 +75,8 @@ With two or three players the parts are shared out. Alone, you are the whole guy
 | 1–4 | Canned small talk, if you have no mic |
 | C | Clench that tail back in (legs) |
 | G | Hop out of the coat |
+| Z / X | Use gadget / switch gadget |
+| B | Black market (in the alley) |
 | Q / R | Lean (solo) |
 | V, M, Tab, Enter, Esc | Security cam, mute, role card, text chat, menu |
 
@@ -76,10 +110,12 @@ other machines put it behind an https tunnel.
 ## For tinkerers
 
 ```
-js/sim/      the authoritative game (body physics, guests, rules)
-js/client.js what one player sees and presses
-js/level.js  the floor plan and where the loot sits
-js/config.js every tuning number
+js/sim/        the authoritative game (body physics, guests, rules,
+               party games, contraptions, gadgets)
+js/venues/     one file per venue: floor plan, loot, guests
+js/progress.js upgrades, gadgets, wardrobe and their prices
+js/client.js   what one player sees and presses
+js/config.js   the core tuning numbers
 ```
 
 ```bash
@@ -90,9 +126,10 @@ npm test
 npm run test:e2e
 ```
 
-`test:e2e` starts four real browsers that join one party over WebRTC and play
-through a round. It needs [Playwright](https://playwright.dev) and Chromium
-installed, and writes screenshots to `tests/e2e/out/`.
+`test:e2e` starts four real browsers that join one party over WebRTC, play and
+shop, then tours every venue in a fifth. It needs
+[Playwright](https://playwright.dev) and Chromium installed, and writes
+screenshots to `tests/e2e/out/`.
 
 Libraries in `vendor/` are [three.js](https://threejs.org) (MIT),
 [PeerJS](https://peerjs.com) (MIT) and [Rapier](https://rapier.rs) (Apache-2.0);

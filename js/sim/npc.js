@@ -1,10 +1,10 @@
 // The humans. They mingle, make small talk, and are very upset about raccoons.
 import { CFG } from '../config.js';
 import { canSee, collideCircle } from '../geo.js';
-import { HANGOUTS } from '../level.js';
 import { findPath } from '../nav.js';
 import { angleDiff, dist2d } from '../util.js';
 import { forward } from './body.js';
+import { inStink, activeMouse } from './gadgets.js';
 
 const NAMES = [
   'Barnaby', 'Prudence', 'Chadwick', 'Mildred', 'Thaddeus', 'Gwendolyn', 'Percival',
@@ -12,18 +12,9 @@ const NAMES = [
 ];
 
 const SMALL_TALK = [
-  'So, what do you do for work?',
-  'Have we met? You look… tall.',
-  'Did you try the shrimp?',
-  'How do you know the Pembertons?',
-  'Lovely weather we are not having.',
-  'Do you smell… garbage?',
-  'My, what a big coat.',
-  'What did you think of the opera?',
-  'You seem to have a lot of… hands.',
-  'Tell me about your childhood.',
-  'Are you wearing cologne? Or a dumpster?',
-  'What are your thoughts on the economy?',
+  'So, what do you do for work?', 'Have we met? You look… tall.', 'Lovely weather we are not having.',
+  'Do you smell… garbage?', 'You seem to have a lot of… hands.', 'Tell me about your childhood.',
+  'Are you wearing cologne? Or a dumpster?', 'What are your thoughts on the economy?',
 ];
 const PLEASED = ['How delightful!', 'Fascinating. Truly.', 'Ha! Oh, you.', 'Well said, old sport.', 'I could not agree more.'];
 const OFFENDED = ['…Are you quite alright?', 'Hm. Strange man.', 'Rude.', 'Was it something I said?'];
@@ -35,29 +26,30 @@ export const REPLIES = [
   'Taxes, am I right?',
 ];
 
-export function createCast(count, random) {
-  const spots = random.shuffle(HANGOUTS.slice());
+export function createCast(venue, count, random) {
+  const spots = random.shuffle(venue.hangouts.slice());
   const names = random.shuffle(NAMES.slice());
-  const make = (id, kind, name, [x, z]) => ({
+  const make = (id, kind, name, [x, z], extra) => ({
     id, kind, name, x, z, yaw: random() * Math.PI * 2,
     state: 'idle', t: random() * 4, path: [], goal: null, repath: 0, cooldown: 0,
-    chatCooldown: 8 + random() * 20, swat: 0, look: random.int(8), stuck: 0,
+    chatCooldown: 8 + random() * 20, swat: 0, look: random.int(8), stuck: 0, ...extra,
   });
-  const cast = [
-    make('host', 'host', 'Mrs. Pemberton', [2.2, 3.8]),
-    make('gus', 'guard', 'Big Gus', [7.5, -1]),
-    make('waiter', 'waiter', 'Jeeves', [-6.5, -11]),
-  ];
-  cast[0].yaw = Math.PI; // facing the front door
-  for (let i = 0; i < count; i++) cast.push(make(`g${i}`, 'guest', names[i % names.length], spots[i]));
+  const { host, guards, waiter } = venue.cast;
+  const cast = [make('host', 'host', host.name, host.at, { area: host.area, yaw: Math.PI })];
+  guards.forEach((g, i) => cast.push(make(`guard${i}`, 'guard', g.name, g.at, { rounds: g.rounds })));
+  cast.push(make('waiter', 'waiter', waiter.name, waiter.at, { rounds: waiter.rounds }));
+  for (let i = 0; i < count; i++) cast.push(make(`g${i}`, 'guest', names[i % names.length], spots[i % spots.length]));
   return cast;
 }
 
 export function npcSees(game, n, p, range = CFG.suspicion.sight) {
+  if (n.state === 'down') return false;
   const dx = p.x - n.x;
   const dz = p.z - n.z;
   const d = Math.hypot(dx, dz);
-  if (d > range) return false;
+  // In a power cut you only notice what you walk into.
+  if (d > (game.event?.id === 'blackout' ? 1.3 : range)) return false;
+  if (inStink(game, n.x, n.z) || inStink(game, p.x, p.z)) return false;
   if (d > 1.4) {
     const facing = Math.atan2(-dx, -dz);
     if (Math.abs(angleDiff(n.yaw, facing)) > CFG.suspicion.sightAngle) return false;
@@ -102,19 +94,17 @@ function walk(game, n, speed, dt) {
 function wander(game, n) {
   const random = game.random;
   if (n.kind === 'host') {
-    goTo(game, n, 1.5 + random() * 1.5, 3.2 + random() * 1.5);
-  } else if (n.kind === 'guard') {
-    const rounds = [[7.5, -1], [10, -6], [7, 4], [0, -3], [6, -10], [8.5, -1.2]];
-    goTo(game, n, ...random.pick(rounds));
-  } else if (n.kind === 'waiter') {
-    goTo(game, n, ...random.pick([[-6.5, -11], [-7.4, -3], [0, -3], [-7, 4], [7, 0], [-10, -15]]));
+    const [x0, x1, z0, z1] = n.area;
+    goTo(game, n, x0 + random() * (x1 - x0), z0 + random() * (z1 - z0));
+  } else if (n.rounds) {
+    goTo(game, n, ...random.pick(n.rounds));
   } else {
-    goTo(game, n, ...random.pick(HANGOUTS));
+    goTo(game, n, ...random.pick(game.level.venue.hangouts));
   }
   n.state = 'walk';
 }
 
-const rest = (n, seconds) => {
+export const rest = (n, seconds) => {
   n.state = 'idle';
   n.t = seconds;
   n.path = [];
@@ -144,6 +134,12 @@ export function endTalk(game, n, result) {
   rest(n, 2);
 }
 
+// Drop whatever conversation is going on (events and accidents interrupt).
+export function interrupt(game) {
+  const n = game.npcs.find((q) => q.id === game.talker);
+  if (n) endTalk(game, n, 'gone');
+}
+
 function converse(game, n, dt) {
   const guy = game.guy;
   if (!guy) return endTalk(game, n, 'gone');
@@ -163,7 +159,9 @@ function converse(game, n, dt) {
       n.t = n.talkKind === 'shake' ? 14 : 9;
       n.voiced = 0;
       n.path = [];
-      const text = n.talkKind === 'shake' ? 'Welcome! Welcome! *holds out hand*' : game.random.pick(SMALL_TALK);
+      const text = n.talkKind === 'shake'
+        ? 'Welcome! Welcome! *holds out hand*'
+        : game.random.pick(game.random() < 0.5 ? game.level.venue.talk : SMALL_TALK);
       game.prompt = { npc: n.id, kind: n.talkKind };
       game.say(n, text, n.t);
     } else if (n.t <= 0) {
@@ -203,12 +201,12 @@ function findPrey(game, n) {
     if (at.z > 8.2) continue; // the alley is the raccoons' business
     const d = dist2d(n.x, n.z, at.x, at.z);
     const range = panic || n.kind === 'guard' ? 11 : 6;
-    if (d < bestD && d < range && (d < 1.5 || npcSees(game, n, at, range))) {
+    if (d < bestD && d < range && npcSees(game, n, at, range)) {
       best = p.id;
       bestD = d;
     }
   }
-  if (panic && game.guy && game.guy.z < 8.2) {
+  if (panic && game.guy && game.guy.z < 8.2 && game.event?.id !== 'blackout') {
     const d = dist2d(n.x, n.z, game.guy.x, game.guy.z);
     if (d < bestD) best = 'guy';
   }
@@ -239,12 +237,59 @@ function chase(game, n, dt) {
   return undefined;
 }
 
+// Peels, stink bombs and wind-up mice override whatever a guest had planned.
+function distracted(game, n, dt) {
+  if (n.state === 'down') {
+    n.t -= dt;
+    if (n.t <= 0) {
+      rest(n, 1);
+      n.cooldown = 1.5;
+    }
+    return true;
+  }
+  if (inStink(game, n.x, n.z)) {
+    if (n.state !== 'flee') {
+      if (game.talker === n.id) interrupt(game);
+      const away = game.level.venue.hangouts
+        .filter(([x, z]) => !inStink(game, x, z))
+        .sort((a, b) => dist2d(n.x, n.z, ...a) - dist2d(n.x, n.z, ...b))[0];
+      if (away) goTo(game, n, ...away);
+      n.state = 'flee';
+      game.say(n, game.random.pick(['WHAT is that SMELL?!', 'Oh, good heavens!', 'Who did that?!']), 2);
+    }
+  }
+  if (n.state === 'flee') {
+    if (walk(game, n, 2.8, dt)) rest(n, 2);
+    return true;
+  }
+  const mouse = activeMouse(game);
+  if (mouse && (n.state === 'lure' || (dist2d(n.x, n.z, mouse.x, mouse.z) < 8 && canSee(game.tallSolids, n.x, 1.6, n.z, mouse.x, 0.4, mouse.z)))) {
+    if (n.state !== 'lure') {
+      if (game.talker === n.id) interrupt(game);
+      n.state = 'lure';
+      n.repath = 0;
+      game.say(n, game.random.pick(['A MOUSE!', 'Eek! Vermin!', 'Get it! Get it!']), 2);
+    }
+    n.repath -= dt;
+    if (n.repath <= 0) {
+      goTo(game, n, mouse.x, mouse.z);
+      n.repath = 0.6;
+    }
+    if (dist2d(n.x, n.z, mouse.x, mouse.z) > 1) walk(game, n, 2.4, dt);
+    else face(n, mouse.x, mouse.z, dt);
+    return true;
+  }
+  if (n.state === 'lure') rest(n, 1);
+  return false;
+}
+
 export function updateNpcs(game, dt) {
   game.chatGap -= dt;
   for (const n of game.npcs) {
     n.cooldown -= dt;
     n.swat -= dt;
     n.chatCooldown -= dt;
+    if (distracted(game, n, dt)) continue;
 
     if (n.state !== 'chase') {
       const prey = n.cooldown <= 0 && game.phase !== 'alley' ? findPrey(game, n) : null;
@@ -270,7 +315,7 @@ export function updateNpcs(game, dt) {
     // Start a chat when the mysterious tall gentleman is nearby.
     const guy = game.guy;
     if (
-      guy && game.phase === 'party' && !game.talker && n.state !== 'chase' &&
+      guy && game.phase === 'party' && !game.talker && !game.event && n.state !== 'chase' &&
       (n.kind === 'guest' || n.kind === 'host') && guy.z < 7.6
     ) {
       const d = dist2d(n.x, n.z, guy.x, guy.z);
@@ -288,6 +333,7 @@ export function updateNpcs(game, dt) {
     for (let j = i + 1; j < game.npcs.length; j++) {
       const a = game.npcs[i];
       const b = game.npcs[j];
+      if (a.state === 'down' || b.state === 'down') continue;
       const dx = b.x - a.x;
       const dz = b.z - a.z;
       const d = Math.hypot(dx, dz);

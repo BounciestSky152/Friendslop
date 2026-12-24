@@ -81,14 +81,16 @@ function restHand(b, hand, solids) {
  *   arms.* = world-space target point, or null to let the arm dangle
  * load: mass held by each hand. wobble: scales random swaying.
  */
-export function stepBody(b, dt, input, solids, load = {}, random = Math.random, wobble = 1) {
+export function stepBody(b, dt, input, solids, load = {}, random = Math.random, wobble = 1, mods = {}, push = null) {
   const events = { fell: false, bump: 0, landed: false };
+  const quick = mods.speed || 1;
+  const reach = G.reachMax + (mods.reach || 0);
   b.age += dt;
 
   // Feet.
   b.heading += input.turn * G.turn * dt;
   const f = forward(b.heading);
-  const speed = input.walk > 0 ? input.walk * (input.run ? G.run : G.walk) : input.walk * G.back;
+  const speed = quick * (input.walk > 0 ? input.walk * (input.run ? G.run : G.walk) : input.walk * G.back);
   const px = b.vx;
   const pz = b.vz;
   let dvx = f.x * speed - b.vx;
@@ -146,8 +148,14 @@ export function stepBody(b, dt, input, solids, load = {}, random = Math.random, 
   gust.x += (gust.tx - gust.x) * Math.min(1, dt * 6);
   gust.z += (gust.tz - gust.z) * Math.min(1, dt * 6);
 
-  let ax = gust.x - (G.stiffness - G.topple) * b.lx - G.damping * b.wx;
-  let az = gust.z - (G.stiffness - G.topple) * b.lz - G.damping * b.wz;
+  const muscle = G.stiffness + (mods.stiffness || 0) - G.topple;
+  let ax = gust.x - muscle * b.lx - G.damping * b.wx;
+  let az = gust.z - muscle * b.lz - G.damping * b.wz;
+  // Something outside is shoving (a rocking ship, say).
+  if (push) {
+    ax += push.x;
+    az += push.z;
+  }
 
   // Head counter-lean, relative to where the head is looking.
   if (input.lean && (input.lean.x || input.lean.y)) {
@@ -172,7 +180,7 @@ export function stepBody(b, dt, input, solids, load = {}, random = Math.random, 
     let ty = target.y - s.y;
     let tz = target.z - s.z;
     const d = Math.hypot(tx, ty, tz);
-    if (d > G.reachMax) { tx *= G.reachMax / d; ty *= G.reachMax / d; tz *= G.reachMax / d; }
+    if (d > reach) { tx *= reach / d; ty *= reach / d; tz *= reach / d; }
     const goal = { x: s.x + tx - b.x, y: clamp(s.y + ty, 0.06, 2.5), z: s.z + tz - b.z };
     const stiff = 90 / (1 + (load[side] || 0) * 0.06);
     hand.vx += ((goal.x - hand.x) * stiff - hand.vx * 13) * dt;

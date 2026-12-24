@@ -29,11 +29,14 @@
         <div class="meter"><i id="susp-fill"></i></div>
         <small id="why"></small>
       </div>
+      <div id="party" class="panel" hidden><b id="party-title"></b><span id="party-sub"></span><div class="meter"><i id="party-fill"></i></div></div>
       <div id="prompt" hidden></div>
     </div>
 
     <button id="invite" class="panel" hidden>Party <b id="invite-code"></b><small>click to copy invite</small></button>
 
+    <div id="flash"></div>
+    <div id="gadgets" class="panel" hidden></div>
     <div id="warnings"></div>
     <div id="crosshair" hidden></div>
     <div id="target"></div>
@@ -62,7 +65,7 @@
       <label>Mouse sensitivity <input id="sensitivity" type="range" min="0.3" max="2.5" step="0.1"></label>
       <label>Volume <input id="volume" type="range" min="0" max="1" step="0.05"></label>
       <label>Music <input id="music" type="range" min="0" max="1" step="0.05"></label>
-      <p class="dim">M mute mic · V security cam · Tab role card · Enter chat</p>
+      <p class="dim">M mute mic · V security cam · Tab role card · Enter chat<br>Z use gadget · X switch gadget · B black market (in the alley)</p>
       <button id="resume">Back to being a man</button>
       <button id="quit" class="ghost">Leave party</button>
     </div>
@@ -81,6 +84,8 @@
       <h1>TOTALLY<br>ONE GUY</h1>
       <p class="tag">Up to four raccoons. One trench coat. Zero suspicion.</p>
       <label>Raccoon name <input id="name" maxlength="16" autocomplete="off"></label>
+      <label>Tonight’s gig <select id="venue"></select></label>
+      <p class="campaign"><span id="campaign"></span> <button id="reset" type="button" class="link">start over</button></p>
       <button id="host" class="primary">Start a party</button>
       <div class="join">
         <input id="code" maxlength="5" placeholder="CODE" autocomplete="off">
@@ -92,6 +97,7 @@
         <li><b>Get in the coat.</b> The order you climb in decides who is the legs, the arms and the head.</li>
         <li><b>Act natural.</b> Don’t wobble, don’t flail, and knees must not talk.</li>
         <li><b>Rob the party.</b> Pocket loot, feed the head, walk out.</li>
+        <li><b>Spend it.</b> Upgrades, gadgets and silly hats between nights.</li>
       </ol>
       <p class="dim">Headphones and a mic recommended: your voice is the guy’s voice.</p>
     </div>

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import R from '@dimforge/rapier3d-compat';
 import { createBody, stepBody, leanAmount } from '../../js/sim/body.js';
-import { buildLevel, HANGOUTS } from '../../js/level.js';
+import { buildLevel } from '../../js/level.js';
 import { buildNav, findPath } from '../../js/nav.js';
 import { HostGame } from '../../js/sim/host.js';
 import { K } from '../../js/sim/protocol.js';
@@ -54,9 +54,9 @@ test('heavy arms tip the guy and a counter-leaning head saves him', () => {
 });
 
 test('every hangout is reachable from the front door', () => {
-  const { solids } = buildLevel(7);
+  const { solids, venue } = buildLevel('mansion', 7);
   const nav = buildNav(solids);
-  for (const [x, z] of HANGOUTS) {
+  for (const [x, z] of venue.hangouts) {
     const path = findPath(nav, 0, 6.5, x, z);
     assert.ok(path.length, `no path to ${x},${z}`);
   }
@@ -64,7 +64,7 @@ test('every hangout is reachable from the front door', () => {
 
 const makeGame = (names) => {
   const inbox = [];
-  const game = new HostGame(R, { send: (id, m) => inbox.push([id, m]), broadcast: (m) => inbox.push(['*', m]) }, 42);
+  const game = new HostGame(R, { send: (id, m) => inbox.push([id, m]), broadcast: (m) => inbox.push(['*', m]) }, { seed: 42 });
   names.forEach((n, i) => game.addPlayer(`p${i}`, n));
   return { game, inbox, events: (e) => inbox.filter(([, m]) => m.e === e) };
 };

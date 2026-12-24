@@ -2,7 +2,8 @@
 // go in through textContent.
 import * as THREE from '../vendor/three.module.js';
 import { CFG } from './config.js';
-import { TASKS } from './sim/protocol.js';
+import { TASKS, EVENTS } from './sim/protocol.js';
+import { GADGETS } from './progress.js';
 
 const $ = (id) => document.getElementById(id);
 const hex = (n) => `#${n.toString(16).padStart(6, '0')}`;
@@ -38,7 +39,7 @@ export class Hud {
     $(id).hidden = !on;
   }
 
-  status({ night, stash, eaten, bonus, quota, time, phase, susp, why, room, tasks, mic, muted, noMic }) {
+  status({ night, stash, eaten, bonus, quota, time, phase, susp, why, room, venue, tasks, mic, muted, noMic }) {
     const haul = stash + eaten + bonus;
     this.text('night', `Night ${night}`);
     this.text('haul', `$${haul} / $${quota}`);
@@ -48,8 +49,9 @@ export class Hud {
     $('clock').classList.toggle('alarm', phase === 'panic' || (phase === 'party' && time < 30));
     $('susp-fill').style.width = `${susp}%`;
     $('susp').classList.toggle('hot', susp > 70);
-    this.text('susp-face', susp >= 100 ? 'RACCOONS!' : susp > 70 ? 'They KNOW' : susp > 40 ? 'Suspicious…' : susp > 12 ? 'Hmm?' : 'Totally normal');
-    this.text('why', why ? `They noticed: ${why}` : '');
+    const waiting = phase === 'alley';
+    this.text('susp-face', waiting ? venue : susp >= 100 ? 'RACCOONS!' : susp > 70 ? 'They KNOW' : susp > 40 ? 'Suspicious…' : susp > 12 ? 'Hmm?' : 'Totally normal');
+    this.text('why', waiting ? 'B for the black market' : why ? `They noticed: ${why}` : '');
     this.text('room', room);
     const key = tasks.map((t) => t.join()).join('|');
     if (this.cache.get('tasks') !== key) {
@@ -179,45 +181,38 @@ export class Hud {
     for (const pin of [...this.anchored]) pin.remove();
   }
 
-  results(r, isHost, onNext) {
-    const box = $('results');
-    if (!r) { box.hidden = true; return; }
-    const card = el('div', 'card');
-    const headline = r.met
-      ? r.busted ? 'MESSY, BUT PAID' : 'WHAT A NORMAL GUY'
-      : r.reason === 'caught' ? 'THE WHOLE CREW GOT CRATED' : 'THE RACCOON UNION IS DISAPPOINTED';
-    card.append(el('h2', r.met ? 'win' : 'lose', headline));
-    card.append(el('p', 'big', `$${r.haul} of $${r.quota}`));
-    const rows = el('ul', 'sums');
-    rows.append(
-      el('li', '', `In the coat: $${r.coatLoot}${r.coatLoot < r.stash ? ` (of $${r.stash}, the rest was left behind)` : ''}`),
-      el('li', '', `Eaten: $${r.eaten}`),
-      el('li', '', `Objectives: $${r.bonus}`),
+  gadgets(inventory, selected) {
+    const owned = Object.keys(GADGETS).filter((id) => inventory[id] > 0);
+    const key = `${selected}|${owned.map((id) => `${id}${inventory[id]}`).join()}`;
+    if (this.cache.get('gadgets') === key) return;
+    this.cache.set('gadgets', key);
+    const bar = $('gadgets');
+    bar.hidden = !owned.length;
+    if (!owned.length) return;
+    bar.replaceChildren(
+      el('small', '', 'Z use · X switch'),
+      ...owned.map((id) => el('span', id === selected ? 'on' : '', `${GADGETS[id].name} ×${inventory[id]}`)),
     );
-    card.append(rows);
-    const tasks = el('ul', 'tasklist');
-    for (const t of r.tasks) tasks.append(el('li', t.done ? 'done' : 'missed', t.text));
-    card.append(tasks);
-    if (r.awards.length) {
-      const awards = el('div', 'awards');
-      for (const a of r.awards) {
-        const row = el('div');
-        const who = el('b', '', a.name);
-        who.style.color = hex(a.color);
-        row.append(el('span', '', a.title), who, el('small', '', a.detail));
-        awards.append(row);
-      }
-      card.append(awards);
-    }
-    if (isHost) {
-      const next = el('button', '', r.met ? `Crash night ${r.night + 1}` : 'Try that night again');
-      next.id = 'next';
-      next.onclick = onNext;
-      card.append(next);
-    } else {
-      card.append(el('p', 'dim', 'Waiting for the host…'));
-    }
-    box.replaceChildren(card);
-    box.hidden = false;
+  }
+
+  // The countdown bar for photo time, statues and friends.
+  party(event) {
+    const bar = $('party');
+    bar.hidden = !event;
+    if (!event) return;
+    const [id, phase, left] = event;
+    const def = EVENTS[id];
+    this.text('party-title', phase === 'warn' ? `${def.title} ${Math.ceil(left)}` : def.title);
+    this.text('party-sub', def.sub);
+    const total = phase === 'warn' ? def.warn : def.live;
+    $('party-fill').style.width = `${Math.max(0, Math.min(100, (left / total) * 100))}%`;
+    bar.classList.toggle('live', phase === 'live');
+  }
+
+  flash() {
+    const f = $('flash');
+    f.classList.remove('go');
+    void f.offsetWidth;
+    f.classList.add('go');
   }
 }

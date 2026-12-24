@@ -3,15 +3,17 @@ import * as THREE from '../vendor/three.module.js';
 import { CFG, ROLE_SETS } from './config.js';
 import { ITEMS } from './items.js';
 import { buildLevel, roomAt, CRATE } from './level.js';
+import { GADGETS, COATS, modifiers } from './progress.js';
+import { Shop } from './shop.js';
 import { segmentHit } from './geo.js';
 import { clamp, damp, lerp, lerpAngle, angleDiff, lookDir } from './util.js';
-import { buildScene } from './scene.js';
-import { makeGuy, makeRaccoon, makeCoatPile, makeNpc, makeItem, poseGuy, box, ball, mat } from './models.js';
+import { buildScene, updateStations } from './scene.js';
+import { makeGuy, makeRaccoon, makeCoatPile, makeNpc, makeItem, makeGadget, poseGuy, box, mat } from './models.js';
 import {
   createBody, torsoPoint, shoulder, mouth, eyes, forward, rightOf, toLocal, leanAmount,
 } from './sim/body.js';
 import { shakeSpot } from './sim/npc.js';
-import { K } from './sim/protocol.js';
+import { K, EVENTS } from './sim/protocol.js';
 import { Raccoon } from './raccoon.js';
 import { ROLE_INFO } from './hud.js';
 
@@ -54,6 +56,18 @@ export class Client {
     this.particles = [];
     this.holding = new Set();
     this.resultsShown = false;
+    this.gadget = 'banana';
+    this.gadgets = new Map();
+    this.shop = new Shop(document.getElementById('results'), {
+      buy: (kind, id) => this.session.toHost({ t: 'buy', kind, id }),
+      equip: (kind, id) => this.session.toHost({ t: 'equip', kind, id }),
+      next: (venue) => this.session.toHost({ t: 'next', venue }),
+      venue: (venue) => {
+        if (venue !== this.campaign.venue) this.session.toHost({ t: 'venue', venue });
+        this.closeShop();
+      },
+      close: () => this.closeShop(),
+    });
 
     input.on((type, code) => this.onKey(type, code));
     addEventListener('resize', () => this.resize());
@@ -69,31 +83,36 @@ export class Client {
   // ---------------------------------------------------------------- level
   loadLevel(msg) {
     this.hud.clearPins();
-    this.hud.results(null);
+    this.shop.close();
+    this.input.enabled = true;
     this.resultsShown = false;
     if (this.scene) {
       this.scene.traverse((o) => { o.material?.map?.dispose?.(); });
     }
     this.levelId = msg.seed;
-    this.level = buildLevel(msg.seed);
+    this.campaign = msg.campaign;
+    this.level = buildLevel(msg.venue, msg.seed);
     this.tall = this.level.solids.filter((s) => s.y1 > 1.4);
+    this.vaultDoor = this.level.solids.find((s) => s.kind === 'vaultdoor');
     const built = buildScene(this.level);
     this.scene = built.scene;
     this.tiles = built.tiles;
+    this.lights = built.lights;
+    this.parts = built.parts;
+    this.gadgets = new Map();
+    this.tilt = 0;
     this.items = new Map();
     for (const [id, type, x, y, z, qx, qy, qz, qw] of msg.items) this.addItem(id, type, [x, y, z], [qx, qy, qz, qw]);
     this.npcs = msg.npcs.map(([id, kind, name, look]) => {
-      const mesh = makeNpc(kind, look);
+      const mesh = makeNpc(kind, look, msg.venue);
       mesh.visible = false;
       this.scene.add(mesh);
       const npc = { id, kind, name, look, mesh, x: 0, z: 0, yaw: 0, to: null, moving: 0, state: 0, talk: 0, swing: 0 };
       this.hud.pin('tag npc', name, () => (this.showName(npc) ? [npc.x, 2.25, npc.z] : null));
       return npc;
     });
-    this.guyMesh = makeGuy();
-    this.guyMesh.visible = false;
-    this.coatMesh = makeCoatPile();
-    this.scene.add(this.guyMesh, this.coatMesh);
+    this.guyMesh = this.coatMesh = null;
+    this.dress();
     this.coatPos = null;
     this.body = null;
     this.snap = null;
@@ -102,6 +121,33 @@ export class Client {
     this.lastRoles = '';
     this.handMarker = null;
     this.guySay = null;
+  }
+
+  // (Re)build the guy in whatever the crew is wearing tonight.
+  dress() {
+    const c = this.campaign;
+    const style = { hat: c.hat, coat: COATS[c.coat].color };
+    const key = `${c.hat}|${c.coat}`;
+    if (this.guyMesh && this.style === key) return;
+    this.style = key;
+    if (this.guyMesh) this.scene.remove(this.guyMesh, this.coatMesh);
+    this.guyMesh = makeGuy(style);
+    this.guyMesh.visible = false;
+    this.coatMesh = makeCoatPile(style.coat);
+    this.scene.add(this.guyMesh, this.coatMesh);
+  }
+
+  openShop(result) {
+    document.exitPointerLock?.();
+    this.input.releaseAll();
+    this.input.enabled = false;
+    this.shop.open({ result, campaign: this.campaign, isHost: this.session.isHost });
+  }
+
+  closeShop() {
+    this.shop.close();
+    this.input.enabled = true;
+    this.input.lock();
   }
 
   showName(npc) {
@@ -163,6 +209,15 @@ export class Client {
     if (this.snap && s.s <= this.snap.s) return;
     const first = !this.snap;
     this.snap = s;
+    this.syncGadgets(s.g);
+    // The vault door is the one wall that moves.
+    if (this.vaultDoor) {
+      const list = this.level.solids;
+      const at = list.indexOf(this.vaultDoor);
+      if (s.st.vault && at >= 0) list.splice(at, 1);
+      else if (!s.st.vault && at < 0) list.push(this.vaultDoor);
+      this.tall = list.filter((q) => q.y1 > 1.4);
+    }
     for (const [id, x, y, z, qx, qy, qz, qw] of s.i) {
       const it = this.items.get(id);
       if (!it) continue;
@@ -185,6 +240,26 @@ export class Client {
       r.to = { x, y, z, yaw };
       Object.assign(r, { movingTo: moving, mic, caught: !!caught, mouthItem, stun: !!stun });
       if (r.fresh) { Object.assign(r, { x, y, z, yaw }); r.fresh = false; }
+    }
+  }
+
+  syncGadgets(list) {
+    const seen = new Set();
+    for (const [id, type, x, z, yaw] of list) {
+      seen.add(id);
+      let g = this.gadgets.get(id);
+      if (!g) {
+        g = { type, mesh: makeGadget(type), x, z };
+        g.mesh.position.set(x, 0, z);
+        this.scene.add(g.mesh);
+        this.gadgets.set(id, g);
+      }
+      Object.assign(g, { x, z, yaw });
+    }
+    for (const [id, g] of this.gadgets) {
+      if (seen.has(id)) continue;
+      this.scene.remove(g.mesh);
+      this.gadgets.delete(id);
     }
   }
 
@@ -295,9 +370,70 @@ export class Client {
       case 'toast': this.hud.toast(m.text); break;
       case 'results':
         this.resultsShown = true;
+        this.campaign = m.campaign;
         play(m.met ? 'win' : 'lose', null);
-        document.exitPointerLock?.();
-        this.hud.results(m, this.session.isHost, () => this.session.toHost({ t: 'next' }));
+        this.openShop(m);
+        break;
+      case 'campaign':
+        this.campaign = m.campaign;
+        this.shop.update(m.campaign);
+        this.dress();
+        play(m.bought ? 'pocket' : 'click', null);
+        if (m.bought) this.hud.toast(`${m.by} bought ${m.label}`, 'good');
+        break;
+      case 'spawn':
+      case 'collapse':
+        for (const [id, type, x, y, z, qx, qy, qz, qw] of m.items) this.addItem(id, type, [x, y, z], [qx, qy, qz, qw]);
+        play('collapse', { x: m.x, y: 1, z: m.z });
+        this.burst({ x: m.x, y: 1.2, z: m.z }, 0xece2c6, 30, 3.5);
+        this.shake = 0.7;
+        this.hud.banner('YOU KILLED HIM AGAIN', 'The T-Rex is now in several places');
+        break;
+      case 'party': {
+        play(m.id === 'blackout' ? 'blackout' : 'fanfare', null);
+        break;
+      }
+      case 'partyEnd':
+        if (m.id === 'blackout') break;
+        play(m.ok ? 'applause' : 'gasp', null, 0.8);
+        this.hud.toast(m.ok ? `${EVENTS[m.id].title} Nailed it.` : `${EVENTS[m.id].title} Everyone saw that.`, m.ok ? 'good' : 'bad');
+        break;
+      case 'flash': play('shutter', null); this.hud.flash(); break;
+      case 'cheers': play('clink', at); break;
+      case 'gadget':
+        this.campaign.gadgets = m.inv;
+        play(m.type === 'mouse' ? 'squeak' : m.type === 'stink' ? 'stink' : 'boing', { x: m.x, y: 0.3, z: m.z });
+        this.hud.toast(`${m.name} used ${GADGETS[m.type].name}`);
+        break;
+      case 'slip': play('slip', { x: m.x, y: 0.3, z: m.z }); break;
+      case 'note': this.audio.note(m.note, { x: m.x, y: 1, z: m.z }); break;
+      case 'applause':
+        play('applause', { x: m.x, y: 1.5, z: m.z });
+        this.hud.toast('A standing ovation! +$25', 'good');
+        break;
+      case 'spin': play('spin', { x: m.x, y: 1.3, z: m.z }); break;
+      case 'slotwin': {
+        const where = { x: m.x, y: 1.5, z: m.z };
+        if (m.win) {
+          play(m.win >= 300 ? 'jackpot' : 'task', where);
+          this.float(`+$${m.win}`, where);
+          if (m.win >= 300) this.hud.banner('JACKPOT!', 'Everyone is looking. Act like this happens to you a lot.');
+        } else play('click', where);
+        break;
+      }
+      case 'wave':
+        play('wave', null);
+        this.shake = 0.5;
+        this.hud.banner('BIG WAVE!', 'LEAN!', 1.8);
+        break;
+      case 'alarm':
+        play('alarm', { x: m.x, y: 2, z: m.z });
+        this.hud.banner('ALARM!', 'Act like it wasn’t you', 2);
+        break;
+      case 'vault': play('thud', { x: m.x, y: 1, z: m.z }); if (m.open) this.hud.toast('The vault is open!', 'good'); break;
+      case 'breaker':
+        play('blackout', { x: m.x, y: 1, z: m.z });
+        this.hud.toast(`${m.name} cut the cameras for 25 seconds`, 'good');
         break;
       default: break;
     }
@@ -348,7 +484,18 @@ export class Client {
       this.act('say', Number(code.slice(5)) - 1);
     } else if (code === 'KeyV') {
       this.settings.cam = !this.settings.cam;
+    } else if (code === 'KeyZ') {
+      this.act('gadget', this.gadget);
+    } else if (code === 'KeyX') {
+      const owned = this.ownedGadgets();
+      this.gadget = owned[(owned.indexOf(this.gadget) + 1) % owned.length] || this.gadget;
+    } else if (code === 'KeyB' && this.snap.ph === 'alley') {
+      this.openShop(null);
     }
+  }
+
+  ownedGadgets() {
+    return Object.keys(GADGETS).filter((id) => this.campaign.gadgets[id] > 0);
   }
 
   keyBits(inCoat) {
@@ -397,6 +544,8 @@ export class Client {
     if (!inCoat && me) {
       const i = this.input;
       const frozen = me.caught || this.resultsShown;
+      // A rolling deck slides everyone about.
+      if (s.st.tilt) this.rac.vel.x += s.st.tilt * 45 * dt;
       this.rac.update(
         dt,
         {
@@ -417,9 +566,30 @@ export class Client {
     this.sendInput(dt, inCoat, mic);
     this.updateVoices(s);
     this.updateParticles(dt);
+    this.updateVenue(dt, s);
     this.updateHud(dt, s, roles, mic);
     this.render(s);
     this.hud.updatePins(dt, this.camera);
+  }
+
+  // Contraptions, gadgets, lighting and the roll of the ship.
+  updateVenue(dt, s) {
+    updateStations(this.parts, s.st, this.time, dt);
+    for (const g of this.gadgets.values()) {
+      const m = g.mesh;
+      m.position.x = lerp(m.position.x, g.x, damp(16, dt));
+      m.position.z = lerp(m.position.z, g.z, damp(16, dt));
+      if (g.type === 'mouse') {
+        m.rotation.y = g.yaw;
+        m.userData.key.rotation.y = this.time * 12;
+      } else if (g.type === 'stink') {
+        m.rotation.y += dt * 0.5;
+        m.scale.setScalar(1 + Math.sin(this.time * 3) * 0.06);
+      }
+    }
+    const dark = s.ev?.[0] === 'blackout';
+    for (const l of this.lights) l.intensity = lerp(l.intensity, l.userData.power * (dark ? 0.09 : 1), damp(8, dt));
+    this.tilt = lerp(this.tilt, s.st.tilt || 0, damp(8, dt));
   }
 
   updateGuy(dt, s) {
@@ -545,7 +715,8 @@ export class Client {
     const k = this.shake;
     this.shake = Math.max(0, this.shake - 0.012);
     cam.position.set(pos.x + (Math.random() - 0.5) * k * 0.2, pos.y + (Math.random() - 0.5) * k * 0.2, pos.z);
-    cam.rotation.set(pitch, yaw, roll, 'YXZ');
+    // The whole world rolls with the deck.
+    cam.rotation.set(pitch, yaw, roll + (this.tilt || 0) * 0.8 * Math.cos(yaw), 'YXZ');
     this.setFov(fov);
   }
 
@@ -591,7 +762,7 @@ export class Client {
     this.aim = toLocal(b, point);
     if (item) {
       const reach = Math.min(...arms.map((side) => shoulder(b, side)).map((s) => Math.hypot(s.x - point.x, s.y - point.y, s.z - point.z)));
-      this.target = { item, near: reach < CFG.guy.reachMax + 0.2 };
+      this.target = { item, near: reach < CFG.guy.reachMax + modifiers(this.campaign.upgrades).reach + 0.2 };
     }
   }
 
@@ -633,8 +804,10 @@ export class Client {
       n.moving = lerp(n.moving, Math.hypot(n.x - px, n.z - pz) / Math.max(dt, 1e-3), damp(10, dt));
       n.talk -= dt;
       n.swing -= dt;
-      n.mesh.position.set(n.x, 0, n.z);
-      n.mesh.rotation.y = n.yaw;
+      // Flat on their back after meeting a banana.
+      n.flat = lerp(n.flat || 0, n.state === 4 ? 1 : 0, damp(14, dt));
+      n.mesh.position.set(n.x, n.flat * 0.25, n.z);
+      n.mesh.rotation.set(n.flat * (Math.PI / 2), n.yaw, 0, 'YXZ');
       n.mesh.userData.animate(dt, {
         moving: n.moving, state: n.state, talking: n.talk > 0, swing: n.swing, time: this.time,
         angry: n.state === 3, shaking: s.prompt?.[0] === n.id && s.prompt[1] === 'shake' && n.state === 2,
@@ -753,10 +926,10 @@ export class Client {
   updateHud(dt, s, roles, mic) {
     const inCoat = roles.length > 0;
     const spot = this.body || this.rac.pos;
-    const room = roomAt(spot.x, spot.z)?.name || '';
+    const room = roomAt(this.level.rooms, spot.x, spot.z)?.name || '';
     this.hud.status({
       night: s.night, stash: s.stash, eaten: s.eaten, bonus: s.bonus, quota: s.quota, time: s.time,
-      phase: s.ph, susp: s.susp, why: s.why, room, tasks: s.tasks,
+      phase: s.ph, susp: s.susp, why: s.why, room, venue: this.level.venue.name, tasks: s.tasks,
       mic, muted: this.voice.muted, noMic: !this.voice.stream,
     });
     const crew = s.coat.map((id, i) => [id, (ROLE_SETS[Math.min(s.coat.length, 4)][i] || []).map((x) => PART_NAME[x]).join(' + ')]);
@@ -794,8 +967,13 @@ export class Client {
     const me = this.raccoons.get(this.me);
     if (me?.caught) warnings.push('You are in the crate. Scream for help.');
     if (s.ph === 'alley' && !s.guy && !inCoat) warnings.push('Everyone into the coat! (walk up to it, press E)');
+    if (s.st.warn) warnings.push('A BIG ONE IS COMING');
     if (b && inCoat) warnings.push(...this.handHints(s, roles));
     this.hud.warnings(warnings);
+    this.hud.party(s.ev);
+    const owned = this.ownedGadgets();
+    if (!owned.includes(this.gadget)) this.gadget = owned[0] || 'banana';
+    this.hud.gadgets(this.campaign.gadgets, this.gadget);
 
     this.updatePrompt(s, roles);
 
@@ -805,9 +983,11 @@ export class Client {
     this.hud.text('target', label);
     document.getElementById('target').classList.toggle('low', this.mode === 'raccoon');
     this.hud.show('crosshair', this.mode === 'arms' || this.mode === 'head');
-    this.hud.show('click-hint', !this.resultsShown && document.pointerLockElement !== this.canvas);
+    this.hud.show('click-hint', !this.resultsShown && !this.shop.isOpen && document.pointerLockElement !== this.canvas);
 
-    this.audio.setMood(s.ph === 'panic' ? 'panic' : s.ph === 'party' ? 'party' : 'alley');
+    // Musical statues only works if the music really stops.
+    const hush = s.ev && ((s.ev[0] === 'statues' && s.ev[1] === 'live') || s.ev[0] === 'blackout');
+    this.audio.setMood(hush ? '' : s.ph === 'panic' ? 'panic' : s.ph === 'party' ? 'party' : 'alley');
     if (s.ph !== 'alley' && s.ph !== 'results' && s.time < 10 && Math.ceil(s.time) !== this.lastTick) {
       this.lastTick = Math.ceil(s.time);
       this.audio.play('tick');
@@ -841,6 +1021,8 @@ export class Client {
     const me = this.raccoons.get(this.me);
     if (!me || me.caught) return '';
     const p = this.rac.pos;
+    const breaker = this.level.venue.stations.find((q) => q.type === 'breaker');
+    if (breaker && !s.st.off && Math.hypot(p.x - breaker.x, p.z - breaker.z) < 1.1) return 'E: cut the cameras';
     const crated = [...this.raccoons.values()].some((r) => r.caught);
     if (crated && Math.hypot(p.x - CRATE.x, p.z - CRATE.z) < 1.4) return 'E: free your friends';
     const cx = this.body ? this.body.x : s.cp[0];
@@ -929,7 +1111,7 @@ export class Client {
     if (!show) return;
     const w = Math.round(Math.min(340, innerWidth * 0.26));
     const h = Math.round(w * 0.64);
-    const room = roomAt(b.x, b.z);
+    const room = roomAt(this.level.rooms, b.x, b.z);
     if (room) {
       const inset = 0.45;
       const corners = [
@@ -939,7 +1121,7 @@ export class Client {
       const dist = ([x, z]) => Math.hypot(x - b.x, z - b.z);
       // Stick with the current corner until it stops being a good one.
       const far = corners.reduce((a, c) => (dist(c) > dist(a) ? c : a));
-      if (!this.spot || roomAt(this.spot[0], this.spot[1]) !== room || dist(this.spot) < 2.2) this.spot = far;
+      if (!this.spot || roomAt(this.level.rooms, this.spot[0], this.spot[1]) !== room || dist(this.spot) < 2.2) this.spot = far;
       this.spyCamera.position.set(this.spot[0], 3.05, this.spot[1]);
     }
     this.spyCamera.lookAt(b.x, 1.0, b.z);

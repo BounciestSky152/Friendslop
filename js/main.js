@@ -6,6 +6,8 @@ import { Input } from './input.js';
 import { Client } from './client.js';
 import { hostRoom, joinRoom, soloRoom, cleanCode, every } from './net.js';
 import { CFG } from './config.js';
+import { VENUES } from './venues/index.js';
+import { cleanCampaign, newCampaign } from './progress.js';
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -23,6 +25,28 @@ const settings = { sensitivity: 1, volume: 0.8, music: 0.5, cam: true, ...store.
 $('name').value = store.get('name', NAMES[Math.floor(Math.random() * NAMES.length)]);
 $('code').value = cleanCode(location.hash.slice(1));
 if ($('code').value) $('join').classList.add('primary');
+
+// The crew's savings live in the host's browser.
+let campaign = cleanCampaign(store.get('campaign', null));
+const showCampaign = () => {
+  $('venue').value = campaign.venue;
+  $('campaign').textContent = `Night ${campaign.night} · $${campaign.bank} in the crew stash`;
+  $('reset').hidden = campaign.night === 1 && campaign.bank === 0;
+};
+$('venue').replaceChildren(...VENUES.map((v) => new Option(v.name, v.id)));
+showCampaign();
+$('venue').onchange = () => { campaign.venue = $('venue').value; store.set('campaign', campaign); };
+$('reset').onclick = () => {
+  // Two clicks, so nobody wipes the savings by accident.
+  if ($('reset').textContent !== 'really?') {
+    $('reset').textContent = 'really?';
+    return;
+  }
+  campaign = newCampaign();
+  store.set('campaign', campaign);
+  $('reset').textContent = 'start over';
+  showCampaign();
+};
 
 let busy = false;
 
@@ -93,7 +117,7 @@ async function start({ session, audio, voice, name }) {
     if (session.isHost) history.replaceState(null, '', `#${session.code}`);
   }
 
-  wireMenus({ audio, voice, input, hud, session, canvas });
+  wireMenus({ audio, voice, input, hud, session, canvas, client });
   addEventListener('pagehide', () => session.close());
   input.lock();
 
@@ -116,7 +140,9 @@ async function runHost(session, name) {
   const game = new HostGame(RAPIER, {
     send: (id, msg) => session.send(id, msg),
     broadcast: (msg) => session.broadcast(msg),
-  });
+    save: (progress) => store.set('campaign', progress),
+    hostId: session.id,
+  }, { campaign });
   session.on('join', (id, who) => game.addPlayer(id, who));
   session.on('leave', (id) => game.removePlayer(id));
   session.on('client-message', (id, msg) => game.handle(id, msg));
@@ -143,7 +169,7 @@ async function runHost(session, name) {
   return game;
 }
 
-function wireMenus({ audio, voice, input, hud, session, canvas }) {
+function wireMenus({ audio, voice, input, hud, session, canvas, client }) {
   const apply = () => {
     audio.master.gain.value = settings.volume;
     audio.music.gain.value = settings.music * 0.32;
@@ -183,11 +209,13 @@ function wireMenus({ audio, voice, input, hud, session, canvas }) {
   addEventListener('keydown', (e) => {
     audio.resume();
     if (e.code === 'Escape') {
-      if (!$('chatform').hidden) openChat(false);
+      if (client.shop.isOpen) {
+        if (!client.shop.result) client.closeShop();
+      } else if (!$('chatform').hidden) openChat(false);
       else if (performance.now() - lockLostAt > 300) pause($('pause').hidden);
     } else if (e.target === chat) {
       return;
-    } else if (e.code === 'Enter' && $('pause').hidden) {
+    } else if (e.code === 'Enter' && $('pause').hidden && !client.shop.isOpen) {
       e.preventDefault();
       openChat(true);
     } else if (e.code === 'KeyM') {

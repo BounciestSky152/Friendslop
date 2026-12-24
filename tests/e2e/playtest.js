@@ -237,7 +237,11 @@ try {
   await shot(all[1], '11-raccoon-inside');
 
   // Bust everyone and run out the clock.
-  await host.evaluate(() => { const g = window.onguy.game; g.suspect(1000, 'testing'); });
+  await host.evaluate(() => {
+    const g = window.onguy.game;
+    g.campaign.bank = 1000; // something to fight over afterwards
+    g.suspect(1000, 'testing');
+  });
   await sleep(2500);
   await shot(all[0], '12-panic');
   await host.evaluate(() => { window.onguy.game.panicT = 0.5; });
@@ -245,10 +249,29 @@ try {
   await shot(host, '13-results');
   await shot(guests[0], '14-results-guest');
 
-  // Next round resets everyone.
+  // A guest spends the crew's money, and everybody sees it.
+  await guests[0].click('#tab-upgrades');
+  await guests[0].click('#buy-upgrade-spine');
+  await host.waitForFunction(() => window.onguy.game.campaign.upgrades.spine === 1, null, { timeout: 15000 });
+  await guests[1].waitForFunction(() => window.onguy.client.campaign.upgrades.spine === 1, null, { timeout: 15000 });
+  await guests[1].click('#tab-gadgets');
+  await guests[1].click('#buy-gadget-banana');
+  await host.waitForFunction(() => window.onguy.game.campaign.gadgets.banana === 3, null, { timeout: 15000 });
+  await shot(guests[1], '14b-guest-shopping');
+  console.log('guests can shop');
+
+  // Next round: a different venue for everyone.
+  await host.click('#tab-report');
+  await host.click('#gig-cruise');
   await host.click('#next');
-  for (const p of all) await p.waitForFunction(() => window.onguy.client.snap?.ph === 'alley', null, { timeout: 15000 });
-  console.log('second round started');
+  for (const p of all) {
+    await p.waitForFunction(
+      () => window.onguy.client.level?.venue.id === 'cruise' && window.onguy.client.snap?.ph === 'alley',
+      null, { timeout: 30000 },
+    );
+  }
+  await shot(guests[0], '14c-cruise-guest');
+  console.log('everyone boarded the S.S. Snooty');
 
   // Someone leaving doesn't break the party.
   await guests[2].context().close();

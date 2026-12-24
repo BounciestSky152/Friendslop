@@ -165,8 +165,38 @@ export class AudioEngine {
       case 'win': notes([523, 659, 784, 1047, 784, 1047], 'square', 0.13, 0.22, 0.18); break;
       case 'lose': notes([294, 277, 262], 'sawtooth', 0.32, 0.34, 0.18); T({ type: 'sawtooth', from: 247, to: 170, start: 0.96, dur: 0.8, vol: 0.18 }); break;
       case 'click': T({ type: 'square', from: 800, dur: 0.03, vol: 0.1 }); break;
+      case 'collapse':
+        for (let i = 0; i < 16; i++) {
+          N({ start: Math.random() * 0.7, dur: 0.14, type: 'bandpass', freq: 500 + Math.random() * 1400, vol: 0.8, q: 3 });
+          T({ type: 'triangle', from: 250 + Math.random() * 500, to: 120, start: Math.random() * 0.8, dur: 0.1, vol: 0.2 });
+        }
+        break;
+      case 'fanfare': notes([523, 523, 523, 698, 880], 'square', 0.11, 0.18, 0.16); break;
+      case 'blackout': T({ type: 'sawtooth', from: 400, to: 30, dur: 0.8, vol: 0.3 }); N({ dur: 0.1, freq: 3000, vol: 0.4 }); break;
+      case 'shutter': N({ dur: 0.04, type: 'highpass', freq: 3000, vol: 0.9 }); N({ start: 0.09, dur: 0.05, type: 'highpass', freq: 2000, vol: 0.7 }); break;
+      case 'clink': notes([2093, 2637, 3136], 'sine', 0.05, 0.4, 0.14); break;
+      case 'squeak': notes([2200, 2600, 2100, 2700], 'square', 0.07, 0.06, 0.08); break;
+      case 'stink': N({ dur: 1.1, freq: 300, to: 90, vol: 0.9, q: 6 }); T({ type: 'sawtooth', from: 110, to: 55, dur: 0.7, vol: 0.35 }); break;
+      case 'slip': T({ type: 'sine', from: 300, to: 1500, dur: 0.35, vol: 0.3 }); N({ start: 0.4, dur: 0.25, freq: 300, vol: 0.9 }); break;
+      case 'applause':
+        for (let i = 0; i < 55; i++) N({ start: Math.random() * 1.2, dur: 0.035, type: 'bandpass', freq: 900 + Math.random() * 1600, vol: 0.3 });
+        break;
+      case 'spin': for (let i = 0; i < 12; i++) T({ type: 'square', from: 600 + (i % 3) * 200, start: i * 0.11, dur: 0.04, vol: 0.09 }); break;
+      case 'jackpot': notes([784, 988, 1175, 1568, 1175, 1568, 1976, 2349], 'square', 0.09, 0.16, 0.18); break;
+      case 'wave': N({ dur: 2.4, freq: 200, to: 1400, vol: 0.8, q: 0.7 }); T({ type: 'sine', from: 70, to: 40, dur: 2, vol: 0.5 }); break;
+      case 'alarm': for (let i = 0; i < 6; i++) T({ type: 'square', from: i % 2 ? 660 : 880, start: i * 0.22, dur: 0.2, vol: 0.16 }); break;
       default: break;
     }
+  }
+
+  // One key on the piano.
+  note(index, at) {
+    if (this.ctx.state !== 'running') return;
+    const scale = [262, 294, 330, 349, 392, 440, 494, 523];
+    const out = this.output(at, 1);
+    const f = scale[index % scale.length];
+    this.tone(out, { type: 'triangle', from: f, dur: 0.6, vol: 0.45 });
+    this.tone(out, { type: 'sine', from: f * 2, dur: 0.3, vol: 0.15 });
   }
 
   setMood(mood) {

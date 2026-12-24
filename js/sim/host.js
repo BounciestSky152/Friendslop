@@ -1,55 +1,73 @@
 // The authoritative game. Runs in the hosting player's browser (and in tests).
 import { CFG, ROLE_SETS, PLAYER_COLORS, quotaFor, guestsFor, sharpnessFor } from '../config.js';
 import { ITEMS } from '../items.js';
-import { buildLevel, BOUNDS, CRATE, COAT_START, DANCE_FLOOR, EXIT_Z } from '../level.js';
+import { buildLevel, BOUNDS, CRATE, COAT_START, EXIT_Z } from '../level.js';
+import { VENUES } from '../venues/index.js';
+import { cleanCampaign, buy, equip, modifiers, UPGRADES, GADGETS, HATS, COATS } from '../progress.js';
 import { buildNav } from '../nav.js';
 import { collideCircle } from '../geo.js';
 import { rng, clamp, dist2d, round } from '../util.js';
 import {
   createBody, stepBody, leanAmount, torsoPoint, mouth, handWorld, fromLocal, forward, kick, SIDES,
 } from './body.js';
-import { createCast, updateNpcs, npcSees, endTalk, REPLIES } from './npc.js';
+import { createCast, updateNpcs, npcSees, interrupt, REPLIES } from './npc.js';
 import { createWorld, addItemBody, Pusher, ITEM_GROUPS, HELD_GROUPS } from './physics.js';
-import { K, TASKS, TASK_BONUS } from './protocol.js';
+import { useGadget, tickGadgets } from './gadgets.js';
+import { resetEvents, tickEvents } from './events.js';
+import { createFeatures, tickFeatures, featureSnapshot, raccoonStation, swipeStation, cameraSees } from './features.js';
+import { K, TASKS, ANYWHERE, TASK_BONUS } from './protocol.js';
 
-const NPC_STATE = { idle: 0, walk: 1, approach: 1, talk: 2, chase: 3 };
+const NPC_STATE = { idle: 0, walk: 1, approach: 1, flee: 1, lure: 1, talk: 2, chase: 3, down: 4 };
+const CATALOGS = { upgrade: UPGRADES, gadget: GADGETS, hat: HATS, coat: COATS };
+const BREAKABLE_PRIZES = ['vase', 'cake', 'jar', 'statuette'];
 const dist3 = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 const itemRadius = (type) => {
   const [w, h, d] = ITEMS[type].size;
   return (w + h + d) / 6;
 };
 const finite = (v, fallback = 0) => (Number.isFinite(v) ? v : fallback);
+const freshStats = () => ({ falls: 0, knees: 0, loot: 0, snacks: 0, caught: 0, smashed: 0 });
 
 export class HostGame {
-  constructor(RAPIER, io, seed = (Math.random() * 1e9) | 0) {
+  constructor(RAPIER, io, { seed = (Math.random() * 1e9) | 0, campaign } = {}) {
     this.R = RAPIER;
-    this.io = io; // { send(id, msg), broadcast(msg) }
+    this.io = io; // { send(id, msg), broadcast(msg), save?(campaign), hostId? }
     this.players = new Map();
-    this.night = 1;
+    this.campaign = cleanCampaign(campaign);
+    this.mods = modifiers(this.campaign.upgrades);
     this.random = rng(seed ^ 0x5eed);
-    this.newRound(1, seed);
+    this.hostId = io.hostId || null;
+    this.nextGuyId = 1;
+    this.newRound(seed);
+  }
+
+  get night() {
+    return this.campaign.night;
+  }
+
+  save() {
+    this.io.save?.(this.campaign);
   }
 
   // ---------------------------------------------------------------- setup
-  newRound(night, seed = (this.random() * 1e9) | 0) {
+  newRound(seed = (this.random() * 1e9) | 0) {
     this.world?.free();
-    this.night = night;
     this.seed = seed;
-    this.level = buildLevel(seed);
-    this.tallSolids = this.level.solids.filter((s) => s.y1 > 1.4);
-    this.nav = buildNav(this.level.solids);
-    this.world = createWorld(this.R, this.level.solids);
+    this.level = buildLevel(this.campaign.venue, seed);
+    this.campaign.venue = this.level.venue.id;
+    this.rebuildGeometry();
+    const { world, colliders } = createWorld(this.R, this.level.solids);
+    this.world = world;
+    this.solidColliders = colliders;
     this.items = new Map();
     this.nextItemId = 1;
     for (const it of this.level.items) this.spawnItem(it.type, it.x, it.y, it.z);
     for (let i = 0; i < 60; i++) this.world.step();
     for (const item of this.items.values()) item.body.sleep();
 
-    this.npcs = createCast(guestsFor(night), this.random);
-    this.npcPushers = this.npcs.map(
-      () => new Pusher(this.R, this.world, this.R.ColliderDesc.capsule(0.5, 0.27)),
-    );
     const R = this.R;
+    this.npcs = createCast(this.level.venue, guestsFor(this.night), this.random);
+    this.npcPushers = this.npcs.map(() => new Pusher(R, this.world, R.ColliderDesc.capsule(0.5, 0.27)));
     this.guyLegs = new Pusher(R, this.world, R.ColliderDesc.cylinder(0.45, 0.28));
     this.guyTorso = new Pusher(R, this.world, R.ColliderDesc.capsule(0.3, 0.3));
     this.handPushers = { left: new Pusher(R, this.world, R.ColliderDesc.ball(0.1)), right: new Pusher(R, this.world, R.ColliderDesc.ball(0.1)) };
@@ -63,9 +81,8 @@ export class HostGame {
     this.stash = 0;
     this.eaten = 0;
     this.bonus = 0;
-    this.quota = quotaFor(night);
-    const pool = this.random.shuffle(Object.keys(TASKS));
-    this.tasks = pool.slice(0, 3).map((id) => ({ id, progress: 0, done: false }));
+    this.quota = quotaFor(this.night);
+    this.tasks = this.pickTasks();
 
     this.guy = null;
     this.coat = [];
@@ -84,11 +101,32 @@ export class HostGame {
     this.replied = false;
     this.greeted = false;
     this.chatGap = 8;
+    this.lastBump = 0;
+    this.gadgets = [];
+    this.nextGadgetId = 1;
     this.tick_ = 0;
+    this.result = null;
+    resetEvents(this);
+    createFeatures(this);
 
     let i = 0;
     for (const p of this.players.values()) this.resetPlayer(p, i++);
     this.io.broadcast(this.levelMessage());
+  }
+
+  // Walls can move (the vault), so line of sight and pathfinding follow.
+  rebuildGeometry() {
+    this.tallSolids = this.level.solids.filter((s) => s.y1 > 1.4);
+    this.nav = buildNav(this.level.solids);
+  }
+
+  // Two objectives that belong to this venue, two that could happen anywhere.
+  pickTasks() {
+    const special = this.random.shuffle(this.level.venue.tasks.slice()).slice(0, 2);
+    const general = ANYWHERE.slice();
+    if (this.campaign.gadgets.banana) general.push('slip');
+    return [...special, ...this.random.shuffle(general).slice(0, 4 - special.length)]
+      .map((id) => ({ id, progress: 0, done: false }));
   }
 
   spawnItem(type, x, y, z) {
@@ -103,7 +141,9 @@ export class HostGame {
     return {
       t: 'level',
       seed: this.seed,
+      venue: this.level.venue.id,
       night: this.night,
+      campaign: this.campaign,
       items: [...this.items.values()].map((it) => [it.id, it.type, ...this.itemTransform(it)]),
       npcs: this.npcs.map((n) => [n.id, n.kind, n.name, n.look]),
     };
@@ -117,6 +157,7 @@ export class HostGame {
 
   // ---------------------------------------------------------------- players
   addPlayer(id, name) {
+    this.hostId ||= id;
     const used = new Set([...this.players.values()].map((p) => p.color));
     const color = PLAYER_COLORS.find((c) => !used.has(c)) ?? PLAYER_COLORS[0];
     const p = {
@@ -126,7 +167,7 @@ export class HostGame {
       input: { keys: 0, yaw: 0, pitch: 0, mic: 0, aim: null },
       epoch: 0,
       pusher: new Pusher(this.R, this.world, this.R.ColliderDesc.ball(0.22)),
-      stats: { falls: 0, knees: 0, loot: 0, snacks: 0, caught: 0, smashed: 0 },
+      stats: freshStats(),
     };
     this.players.set(id, p);
     this.resetPlayer(p, this.players.size - 1, false);
@@ -135,29 +176,30 @@ export class HostGame {
     this.place(p, p.rac.x, p.rac.y, p.rac.z);
     // Latecomers get the current picture, including a results screen.
     this.io.send(id, this.snapshot(true));
-    if (this.phase === 'results') this.io.send(id, this.result);
+    if (this.result) this.io.send(id, this.result);
     this.toast(`${p.name} scurried in.`);
     return p;
   }
 
-  resetPlayer(p, i, announce = true) {
-    if (!announce) p.pusher ||= new Pusher(this.R, this.world, this.R.ColliderDesc.ball(0.22));
-    else p.pusher = new Pusher(this.R, this.world, this.R.ColliderDesc.ball(0.22));
+  resetPlayer(p, i, newWorld = true) {
+    if (newWorld) p.pusher = new Pusher(this.R, this.world, this.R.ColliderDesc.ball(0.22));
     p.inCoat = false;
     p.caught = false;
     p.hits = 0;
     p.stun = 0;
     p.seenT = 0;
     p.mouthItem = null;
+    p.was = null;
     p.rac = { x: -2.2 + (i % 4) * 1.45, y: 0, z: 11.6, yaw: 0, moving: 0 };
-    p.stats = { falls: 0, knees: 0, loot: 0, snacks: 0, caught: 0, smashed: 0 };
-    if (announce) this.place(p, p.rac.x, 0, p.rac.z);
+    p.stats = freshStats();
+    if (newWorld) this.place(p, p.rac.x, 0, p.rac.z);
   }
 
   // Tell a client where its raccoon now is; older position reports are ignored.
   place(p, x, y, z, vel = [0, 0, 0]) {
     p.epoch++;
     Object.assign(p.rac, { x, y, z });
+    p.was = null; // teleports don't trip lasers
     this.io.send(p.id, { t: 'ev', e: 'place', x, y, z, v: vel, epoch: p.epoch });
   }
 
@@ -192,6 +234,7 @@ export class HostGame {
   handle(id, msg) {
     const p = this.players.get(id);
     if (!p || !msg) return;
+    const boss = id === this.hostId;
     if (msg.t === 'in') {
       p.input.keys = msg.k | 0;
       p.input.yaw = finite(msg.y);
@@ -207,9 +250,31 @@ export class HostGame {
     } else if (msg.t === 'chat') {
       const text = String(msg.text || '').slice(0, 80);
       if (text) this.io.broadcast({ t: 'ev', e: 'chat', id: p.id, name: p.name, text });
-    } else if (msg.t === 'next' && this.phase === 'results') {
-      this.newRound(this.lastMet ? this.night + 1 : this.night);
+    } else if (msg.t === 'next' && boss && this.phase === 'results') {
+      this.chooseVenue(msg.venue);
+      this.newRound();
+    } else if (msg.t === 'venue' && boss && this.phase === 'alley') {
+      if (this.chooseVenue(msg.venue)) this.newRound();
+    } else if ((msg.t === 'buy' || msg.t === 'equip') && (this.phase === 'results' || this.phase === 'alley')) {
+      this.shop(p, msg);
     }
+  }
+
+  chooseVenue(id) {
+    if (!VENUES.some((v) => v.id === id) || id === this.campaign.venue) return false;
+    this.campaign.venue = id;
+    this.save();
+    return true;
+  }
+
+  // Anybody in the crew can spend the money. That is the point.
+  shop(p, { t, kind, id }) {
+    const done = t === 'buy' ? buy(this.campaign, kind, id) : equip(this.campaign, kind, id);
+    if (!done) return;
+    this.mods = modifiers(this.campaign.upgrades);
+    this.save();
+    const label = CATALOGS[kind]?.[id]?.name;
+    this.io.broadcast({ t: 'ev', e: 'campaign', campaign: this.campaign, by: p.name, label, bought: t === 'buy' });
   }
 
   act(p, a, n) {
@@ -225,6 +290,7 @@ export class HostGame {
     else if (a === 'clench' && this.guy && roles.includes('legs')) this.clench();
     else if (a === 'bail' && p.inCoat) this.leaveCoat(p, true);
     else if (a === 'stand' && p.inCoat && !this.guy) this.stand();
+    else if (a === 'gadget') useGadget(this, p, n);
     else if (a === 'use' && !p.inCoat && !p.caught && p.stun <= 0) this.raccoonUse(p);
     else if (a === 'swipe' && !p.inCoat && !p.caught) this.swipe(p);
   }
@@ -282,12 +348,13 @@ export class HostGame {
   // Loot goes into the coat lining.
   stashItem(item, player) {
     const p = item.body.translation();
-    const value = item.def.value;
+    const value = Math.round(item.def.value * this.mods.loot);
     this.stash += value;
     if (player) player.stats.loot += value;
     this.io.broadcast({ t: 'ev', e: 'pocket', value, name: item.def.name, x: p.x, y: p.y, z: p.z });
     this.progress('loot', 1);
     if (item.type === 'diamond') this.progress('diamond', 1);
+    if (item.type === 'captainhat') this.progress('captain', 1);
     this.removeItem(item);
     this.witness(9, 'pocketing things');
   }
@@ -310,9 +377,10 @@ export class HostGame {
       const d = dist3(m, item.body.translation());
       if (d < bestD) { bestD = d; best = item; }
     }
-    this.io.broadcast({ t: 'ev', e: 'chomp', x: m.x, y: m.y, z: m.z, got: !!best, value: best?.def.value, name: best?.def.name });
+    const value = best ? Math.round(best.def.value * this.mods.food) : 0;
+    this.io.broadcast({ t: 'ev', e: 'chomp', x: m.x, y: m.y, z: m.z, got: !!best, value, name: best?.def.name });
     if (!best) return;
-    this.eaten += best.def.value;
+    this.eaten += value;
     player.stats.snacks++;
     this.progress('eat', 1);
     if (best.type === 'punch') this.progress('punch', 1);
@@ -320,17 +388,18 @@ export class HostGame {
   }
 
   reply(n) {
-    const text = REPLIES[n | 0];
+    const text = this.event?.id === 'photo' ? 'CHEEEESE!' : REPLIES[n | 0];
     if (!text) return;
     const m = mouth(this.guy);
     this.io.broadcast({ t: 'ev', e: 'guysay', text, x: m.x, y: m.y, z: m.z });
+    if (this.event?.id === 'photo') this.event.said = true;
     if (this.prompt?.kind === 'chat') this.replied = true;
   }
 
   clench() {
     if (!this.tail) return;
     this.tail = false;
-    this.tailT = 18 + this.random() * 22;
+    this.tailT = (18 + this.random() * 22) * this.mods.tail;
     this.io.broadcast({ t: 'ev', e: 'clench' });
   }
 
@@ -371,9 +440,10 @@ export class HostGame {
     if (this.guy || !this.coat.length) return;
     const free = collideCircle(this.level.solids, this.coatPos.x, this.coatPos.z, CFG.guy.radius, 0, 2.2);
     this.guy = createBody(free.x, free.z, this.coatPos.heading);
+    this.guy.born = this.nextGuyId++;
     this.standT = 0;
     this.tail = false;
-    this.tailT = 15 + this.random() * 20;
+    this.tailT = (15 + this.random() * 20) * this.mods.tail;
     this.io.broadcast({ t: 'ev', e: 'stand', x: free.x, z: free.z, crew: this.coat });
   }
 
@@ -408,19 +478,17 @@ export class HostGame {
       this.blame(item, legs);
     }
     this.io.broadcast({ t: 'ev', e: 'fall', x: land.x, z: land.z, dx: dir.x, dz: dir.z, heading: b.heading });
-    if (this.talker) {
-      const n = this.npcs.find((q) => q.id === this.talker);
-      if (n) endTalk(this, n, 'gone');
-    }
+    interrupt(this);
     const watcher = this.npcs.find((n) => npcSees(this, n, { x: land.x, y: 1, z: land.z }));
-    if (watcher && this.phase === 'party') {
-      this.say(watcher, this.random.pick(['He came APART!', 'Is that man… made of animals?!', 'Somebody call a doctor! Or a vet!']));
+    if (this.phase === 'party' && (watcher || cameraSees(this, land.x, 1, land.z))) {
+      if (watcher) this.say(watcher, this.random.pick(['He came APART!', 'Is that man… made of animals?!', 'Somebody call a doctor! Or a vet!']));
       this.suspect(34, 'the man exploded', watcher);
     }
   }
 
   // ---------------------------------------------------------------- raccoons
   raccoonUse(p) {
+    if (raccoonStation(this, p)) return;
     const r = p.rac;
     const caught = [...this.players.values()].filter((q) => q.caught);
     if (caught.length && dist2d(r.x, r.z, CRATE.x, CRATE.z) < 1.4) {
@@ -463,6 +531,7 @@ export class HostGame {
     this.blame(best, p);
     this.io.broadcast({ t: 'ev', e: 'grab', type: best.type, x: r.x, y: r.y + 0.3, z: r.z });
     if (best.type === 'diamond') this.progress('diamond', 1);
+    if (best.type === 'captainhat') this.progress('captain', 1);
   }
 
   dropMouth(p) {
@@ -489,23 +558,24 @@ export class HostGame {
       item.body.applyImpulse({ x: f.x * m, y: m * 0.55, z: f.z * m }, true);
       this.blame(item, p);
     }
+    swipeStation(this, x, z);
     this.io.broadcast({ t: 'ev', e: 'swipe', id: p.id });
   }
 
   // ---------------------------------------------------------------- suspicion
   suspect(amount, why, npc) {
     if (this.phase !== 'party' || amount <= 0) return;
-    this.susp = Math.min(100, this.susp + amount * sharpnessFor(this.night));
+    this.susp = Math.min(100, this.susp + amount * sharpnessFor(this.night) * this.mods.suspicion);
     this.why = why;
     this.whyT = 2.5;
     if (this.susp >= 100) this.bust(npc);
   }
 
-  // Suspicion that only counts if somebody is looking.
+  // Suspicion that only counts if somebody (or something) is looking.
   witness(amount, why) {
     const at = this.guy ? { x: this.guy.x, y: 1.4, z: this.guy.z } : { x: this.coatPos.x, y: 0.5, z: this.coatPos.z };
     const npc = this.npcs.find((n) => npcSees(this, n, at));
-    if (npc) this.suspect(amount, why, npc);
+    if (npc || cameraSees(this, at.x, at.y, at.z)) this.suspect(amount, why, npc);
   }
 
   calm(amount) {
@@ -528,7 +598,8 @@ export class HostGame {
     this.talker = null;
     this.prompt = null;
     this.io.broadcast({ t: 'ev', e: 'bust' });
-    if (npc) this.say(npc, "THAT'S NO MAN! THAT'S RACCOONS!!", 4);
+    const shouter = npc || this.npcs.find((n) => n.kind === 'guard');
+    if (shouter) this.say(shouter, "THAT'S NO MAN! THAT'S RACCOONS!!", 4);
     for (const n of this.npcs) n.cooldown = 0.8 + this.random() * 1.2;
   }
 
@@ -538,7 +609,8 @@ export class HostGame {
       const b = this.guy;
       if (!b) return;
       const d = dist2d(npc.x, npc.z, b.x, b.z) || 1;
-      kick(b, ((b.x - npc.x) / d) * 2.6, ((b.z - npc.z) / d) * 2.6);
+      const hit = 2.6 * this.mods.bump;
+      kick(b, ((b.x - npc.x) / d) * hit, ((b.z - npc.z) / d) * hit);
       b.age = 2;
       return;
     }
@@ -548,7 +620,7 @@ export class HostGame {
     p.hits++;
     p.stun = 1.2;
     p.seenT = 7;
-    if (p.hits >= CFG.raccoon.hitsToCatch) {
+    if (p.hits >= CFG.raccoon.hitsToCatch + this.mods.hits) {
       p.caught = true;
       p.stats.caught++;
       p.pusher.park();
@@ -604,12 +676,16 @@ export class HostGame {
     this.tickGuy(dt);
     this.tickPlayers(dt);
     updateNpcs(this, dt);
+    tickGadgets(this, dt);
+    tickEvents(this, dt);
+    tickFeatures(this, dt);
     this.tickItems(dt);
     this.tickRound(dt);
   }
 
   tickGuy(dt) {
     const free = [...this.players.values()].filter((p) => !p.caught);
+    this.lastBump = 0;
     if (!this.guy) {
       this.guyLegs.park();
       this.guyTorso.park();
@@ -640,7 +716,7 @@ export class HostGame {
       b.head.pitch = head.input.pitch;
     } else {
       b.head.yaw *= 0.9;
-      b.head.pitch = -0.7 * (1 - Math.exp(-b.age)) ; // headless: chin drops
+      b.head.pitch = -0.7 * (1 - Math.exp(-b.age)); // headless: chin drops
     }
 
     const arms = {};
@@ -671,17 +747,20 @@ export class HostGame {
     }
 
     const solo = this.coat.length === 1;
+    const tilt = this.rock?.tilt || 0;
     const events = stepBody(
       b, dt,
       { walk: walkInput, turn, run: !!(keys & K.RUN), hop: this.hop, lean, leanYaw: b.heading + b.head.yaw, arms },
       this.level.solids, load, this.random, solo ? 0.6 : 1,
+      this.mods, tilt ? { x: tilt * 9.81 * 0.95, z: 0 } : null,
     );
     this.hop = false;
-
+    this.lastBump = events.bump;
     for (const side of SIDES) if (this.grip[side] && !this.held[side]) this.grab(side);
 
     // Bumping into guests.
     for (const n of this.npcs) {
+      if (n.state === 'down') continue;
       const dx = b.x - n.x;
       const dz = b.z - n.z;
       const d = Math.hypot(dx, dz);
@@ -692,7 +771,8 @@ export class HostGame {
       b.z = out.z;
       if (closing > 0.8 && !(n.bumpT > this.tick_)) {
         n.bumpT = this.tick_ + 90;
-        kick(b, (dx / d) * closing * 0.6, (dz / d) * closing * 0.6);
+        const hit = closing * 0.6 * this.mods.bump;
+        kick(b, (dx / d) * hit, (dz / d) * hit);
         if (n.state !== 'chase') {
           this.say(n, this.random.pick(['Watch it!', 'Oof!', 'Excuse YOU.', 'My drink!']), 2);
           this.suspect(7, 'shoving people', n);
@@ -730,14 +810,14 @@ export class HostGame {
   // What the guests make of the gentleman's behaviour.
   judge(dt) {
     const b = this.guy;
-    if (this.phase !== 'party' || b.z > 7.8) return;
+    if (this.phase !== 'party' || b.z > 7.8 || this.event?.id === 'blackout') return;
     const watchers = this.npcs.filter((n) => n.state !== 'chase' && npcSees(this, n, { x: b.x, y: 1.6, z: b.z }));
-    const dancing =
-      b.x > DANCE_FLOOR.minX && b.x < DANCE_FLOOR.maxX && b.z > DANCE_FLOOR.minZ && b.z < DANCE_FLOOR.maxZ;
+    const floor = this.level.venue.dance;
+    const onFloor = !!floor && b.x > floor.minX && b.x < floor.maxX && b.z > floor.minZ && b.z < floor.maxZ;
     const speed = Math.hypot(b.vx, b.vz);
     const f = forward(b.heading);
     const handSpeed = Math.max(b.hands.left.speed, b.hands.right.speed);
-    if (dancing && (speed > 0.5 || handSpeed > 1.2 || leanAmount(b) > 0.2)) this.progress('dance', dt);
+    if (onFloor && (speed > 0.5 || handSpeed > 1.2 || leanAmount(b) > 0.2)) this.progress('dance', dt);
 
     let worst = 0;
     let why = '';
@@ -746,26 +826,27 @@ export class HostGame {
       total += rate;
       if (rate > worst) { worst = rate; why = reason; }
     };
-    if (watchers.length) {
-      const free = dancing ? 0.15 : 1; // anything goes on the dance floor
+    const filmed = cameraSees(this, b.x, 1.6, b.z);
+    if (watchers.length || filmed) {
+      const free = onFloor || this.event?.id === 'dance' ? 0.15 : 1; // anything goes while dancing
       const lean = leanAmount(b);
       if (lean > 0.3) add((lean - 0.3) * 26 * free, 'all that wobbling');
       if (speed > 2.6) add(2.5 * free, 'running indoors');
       if (b.vx * f.x + b.vz * f.z < -0.5) add(2.5 * free, 'walking backwards');
       if (handSpeed > 4.2) add(6 * free, 'flailing arms');
-      if (b.hands.left.y > 2.05 || b.hands.right.y > 2.05) add(5 * free, 'hands in the air');
+      if (this.event?.id !== 'toast' && (b.hands.left.y > 2.05 || b.hands.right.y > 2.05)) add(5 * free, 'hands in the air');
       if (Math.abs(b.head.yaw) > 1.75) add(8, 'his head is on backwards');
       if (this.tail) add(7, 'a fluffy striped tail');
     }
     // Knees and elbows are not supposed to talk.
-    const near = this.npcs.some((n) => n.state !== 'chase' && dist2d(n.x, n.z, b.x, b.z) < 4.2);
+    const near = this.npcs.some((n) => n.state !== 'chase' && n.state !== 'down' && dist2d(n.x, n.z, b.x, b.z) < 4.2);
     if (near) {
       for (const id of this.coat) {
         const p = this.players.get(id);
         const isHead = this.rolesOf(id).includes('head');
         const mic = p.input.mic;
         if (!isHead && mic > 0.22) {
-          add((mic - 0.18) * 30, 'voices coming from his knees');
+          add((mic - 0.18) * 30 * this.mods.kneeVoice, 'voices coming from his knees');
           p.stats.knees += dt * mic;
         } else if (isHead && mic > 0.8) add(8, 'all that screaming');
       }
@@ -781,6 +862,11 @@ export class HostGame {
       p.seenT -= dt;
       if (p.inCoat || p.caught) { p.pusher.park(); continue; }
       p.pusher.move(p.rac.x, p.rac.y + 0.25, p.rac.z);
+      if (p.seenT <= 0 && this.phase === 'party' && p.rac.z < 7.6 && cameraSees(this, p.rac.x, p.rac.y + 0.3, p.rac.z)) {
+        p.seenT = 7;
+        this.toast(`${p.name} was caught on camera!`);
+        this.suspect(14, 'a raccoon on camera');
+      }
       if (p.input.keys & K.DRAG && !this.guy && p.stun <= 0) {
         const d = dist2d(p.rac.x, p.rac.z, this.coatPos.x, this.coatPos.z);
         if (d > 0.45 && d < 1.6) {
@@ -835,7 +921,10 @@ export class HostGame {
     for (const item of this.items.values()) {
       if (!item.carried && !item.body.isSleeping()) before.set(item.id, item.body.linvel());
     }
-    this.npcs.forEach((n, i) => this.npcPushers[i].move(n.x, 0.8, n.z));
+    this.npcs.forEach((n, i) => {
+      if (n.state === 'down') this.npcPushers[i].park();
+      else this.npcPushers[i].move(n.x, 0.8, n.z);
+    });
     this.world.step();
 
     for (const item of this.items.values()) {
@@ -864,7 +953,7 @@ export class HostGame {
     this.io.broadcast({ t: 'ev', e: 'smash', type: item.type, x: p.x, y: p.y, z: p.z });
     if (culprit && item.blameT > 0) {
       culprit.stats.smashed++;
-      if (['vase', 'cake'].includes(item.type)) this.progress('smash', 1);
+      if (BREAKABLE_PRIZES.includes(item.type)) this.progress('smash', 1);
     }
     const watcher = this.npcs.find((n) => dist2d(n.x, n.z, p.x, p.z) < 7 && npcSees(this, n, { x: p.x, y: 0.9, z: p.z }, 7));
     const guyNear = this.guy && dist2d(this.guy.x, this.guy.z, p.x, p.z) < 2.2;
@@ -906,11 +995,17 @@ export class HostGame {
   finish(reason) {
     if (this.phase === 'results') return;
     this.phase = 'results';
+    this.event = null;
     const coatOut = (this.guy ? this.guy.z : this.coatPos.z) > 8.2 || (reason === 'time' && !this.busted);
     const coatLoot = this.busted && !coatOut ? Math.round(this.stash * 0.25) : this.stash;
     const haul = coatLoot + this.eaten + this.bonus;
     const met = reason !== 'caught' && haul >= this.quota;
-    this.lastMet = met;
+    const night = this.night;
+    // The crew keeps the money: all of it for a good night, half for a bad one.
+    const banked = met ? haul : Math.floor(haul / 2);
+    this.campaign.bank += banked;
+    if (met) this.campaign.night += 1;
+    this.save();
 
     const best = (title, stat, format) => {
       let top = null;
@@ -927,10 +1022,10 @@ export class HostGame {
     ].filter(Boolean);
 
     this.result = {
-      t: 'ev', e: 'results', reason, met, night: this.night, haul, quota: this.quota,
+      t: 'ev', e: 'results', reason, met, night, haul, banked, quota: this.quota,
       coatLoot, stash: this.stash, eaten: this.eaten, bonus: this.bonus, busted: this.busted,
       tasks: this.tasks.map((t) => ({ text: TASKS[t.id].text, done: t.done })),
-      awards,
+      awards, campaign: this.campaign,
     };
     this.io.broadcast(this.result);
   }
@@ -981,6 +1076,9 @@ export class HostGame {
       p: players,
       n: this.npcs.map((n) => [r(n.x), r(n.z), r(n.yaw), NPC_STATE[n.state]]),
       prompt: this.prompt && [this.prompt.npc, this.prompt.kind],
+      ev: this.event && [this.event.id, this.event.phase, round(this.event.t, 10)],
+      st: featureSnapshot(this),
+      g: this.gadgets.map((g) => [g.id, g.type, r(g.x), r(g.z), r(g.yaw)]),
       i: items,
     };
   }

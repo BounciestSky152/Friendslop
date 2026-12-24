@@ -12,6 +12,7 @@ export const HELD_GROUPS = groups(HELD, STATIC | ITEM);
 export function createWorld(R, solids) {
   const world = new R.World({ x: 0, y: -9.81, z: 0 });
   world.timestep = 1 / 60;
+  const colliders = new Map(); // solid -> collider, so doors can open
   const fixed = (hx, hy, hz, x, y, z) =>
     world.createCollider(
       R.ColliderDesc.cuboid(hx, hy, hz)
@@ -21,10 +22,10 @@ export function createWorld(R, solids) {
     );
   fixed(30, 0.5, 30, 0, -0.5, 0);
   for (const s of solids) {
-    fixed((s.x1 - s.x0) / 2, (s.y1 - s.y0) / 2, (s.z1 - s.z0) / 2,
-      (s.x0 + s.x1) / 2, (s.y0 + s.y1) / 2, (s.z0 + s.z1) / 2);
+    colliders.set(s, fixed((s.x1 - s.x0) / 2, (s.y1 - s.y0) / 2, (s.z1 - s.z0) / 2,
+      (s.x0 + s.x1) / 2, (s.y0 + s.y1) / 2, (s.z0 + s.z1) / 2));
   }
-  return world;
+  return { world, colliders };
 }
 
 export function addItemBody(R, world, type, x, y, z) {

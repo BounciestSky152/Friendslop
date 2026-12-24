@@ -10,7 +10,7 @@
     "start": "node server.js",
     "vendor": "node scripts/vendor.js",
     "test": "node --test tests/unit/*.test.js",
-    "test:e2e": "node tests/e2e/playtest.js"
+    "test:e2e": "node tests/e2e/playtest.js && node tests/e2e/tour.js"
   },
   "dependencies": {
     "express": "^5.3.0",
