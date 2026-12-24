@@ -186,10 +186,13 @@ export class Client {
     else if (msg.t === 'snap') this.onSnap(msg);
     else if (msg.t === 'ev') this.onEvent(msg);
     else if (msg.t === 'full') this.onFull?.();
+    else if (msg.t === 'kicked') this.onKicked?.();
   }
 
   onPlayers(list) {
     this.players = new Map(list.map((p) => [p.id, p]));
+    this.voice.allow(list.map((p) => p.id).filter((id) => id !== this.me));
+    this.onRoster?.();
     for (const [id, r] of this.raccoons) {
       if (this.players.has(id)) continue;
       this.scene.remove(r.mesh);
@@ -286,6 +289,7 @@ export class Client {
         this.audio.babble(m.text, at, 105, 1);
         break;
       case 'chat': {
+        if (this.voice.blocked.has(m.id)) break;
         const p = this.players.get(m.id);
         this.hud.chat(m.name, p?.color ?? 0xffffff, m.text);
         const r = this.raccoons.get(m.id);

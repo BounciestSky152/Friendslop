@@ -86,6 +86,21 @@ One person clicks **Start a party** and sends the invite link or 5-letter code.
 The host's browser runs the game, so the host should keep the tab open.
 Headphones recommended. Desktop browsers with a mouse and keyboard only.
 
+### Public rooms
+
+**Play with strangers** lists six open rooms; **Quick join** drops you into the
+busiest one with space, or opens an empty one for others to find.
+
+- Strangers hear your mic. Players connect directly to each other, so they can
+  also find out your IP address. You can start muted.
+- **Esc** lists everyone in the room. Anyone can mute anyone for themselves; the
+  host can remove people.
+- Public rooms use a fresh crew stash and never touch your saved progress.
+- A room lasts as long as the person who opened it stays. When they leave, the
+  others can jump back in and the first one there reopens it.
+- The next night starts by itself after 45 seconds, and a passenger who stops
+  doing anything slides out of the coat.
+
 ### Option A: GitHub Pages (easiest)
 
 There is no build step. In the repository's **Settings → Pages**, choose
@@ -127,7 +142,7 @@ npm run test:e2e
 ```
 
 `test:e2e` starts four real browsers that join one party over WebRTC, play and
-shop, then tours every venue in a fifth. It needs
+shop, then tours every venue in a fifth and tries out the public rooms. It needs
 [Playwright](https://playwright.dev) and Chromium installed, and writes
 screenshots to `tests/e2e/out/`.
 

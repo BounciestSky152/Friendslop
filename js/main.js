@@ -4,12 +4,24 @@ import { Voice } from './voice.js';
 import { Hud } from './hud.js';
 import { Input } from './input.js';
 import { Client } from './client.js';
-import { hostRoom, joinRoom, soloRoom, cleanCode, every } from './net.js';
+import { hostRoom, joinRoom, soloRoom, enterPublic, probePublic, cleanCode, every, PUBLIC_SLOTS } from './net.js';
 import { CFG } from './config.js';
 import { VENUES } from './venues/index.js';
 import { cleanCampaign, newCampaign } from './progress.js';
 
 const $ = (id) => document.getElementById(id);
+const make = (tag, className, text) => {
+  const e = document.createElement(tag);
+  if (className) e.className = className;
+  if (text !== undefined) e.textContent = text;
+  return e;
+};
+const button = (text, onclick) => {
+  const b = make('button', '', text);
+  b.type = 'button';
+  b.onclick = onclick;
+  return b;
+};
 const store = {
   get(key, fallback) {
     try { return JSON.parse(localStorage.getItem(`onguy.${key}`)) ?? fallback; } catch { return fallback; }
@@ -22,9 +34,23 @@ const store = {
 const NAMES = ['Bandit', 'Trashley', 'Sir Rummage', 'Noodle', 'Waffles', 'Dumpster Dan', 'Pickles', 'Meatball'];
 const settings = { sensitivity: 1, volume: 0.8, music: 0.5, cam: true, ...store.get('settings', {}) };
 
+// Lets a public-room host keep someone out after removing them.
+let token = store.get('token', '');
+if (!token) {
+  token = Array.from(crypto.getRandomValues(new Uint32Array(4)), (n) => n.toString(36)).join('');
+  store.set('token', token);
+}
+
+// An invite link ends in #CODE (private) or #public-3.
+const hash = location.hash.slice(1);
+const linked = Number(/^public-([1-9])$/.exec(hash)?.[1]) || 0;
 $('name').value = store.get('name', NAMES[Math.floor(Math.random() * NAMES.length)]);
-$('code').value = cleanCode(location.hash.slice(1));
+$('code').value = linked ? '' : cleanCode(hash);
 if ($('code').value) $('join').classList.add('primary');
+if (linked && linked <= PUBLIC_SLOTS) {
+  $('public').textContent = `Join public room ${linked}`;
+  $('public').classList.add('primary');
+}
 
 // The crew's savings live in the host's browser.
 let campaign = cleanCampaign(store.get('campaign', null));
@@ -48,19 +74,73 @@ $('reset').onclick = () => {
   showCampaign();
 };
 
-let busy = false;
+// ------------------------------------------------------------ public rooms
+let scan = 0;
+let rooms = [];
 
-async function play(kind) {
+function drawRooms() {
+  $('rooms').replaceChildren(...rooms.map((r) => {
+    const row = make('div', 'room');
+    row.dataset.state = r.state;
+    const info = make('div');
+    const about = {
+      looking: 'knocking…',
+      empty: 'Empty. Open it and see who turns up.',
+      banned: 'The host removed you from this one.',
+    }[r.state] || `${r.name}’s party · ${r.players}/4 · ${r.venue} · night ${r.night}${r.phase === 'alley' ? '' : ' · already inside'}`;
+    info.append(make('b', '', `Room ${r.slot}`), make('small', '', about));
+    const join = button({ empty: 'Open', open: 'Join', full: 'Full', banned: 'No', looking: '…' }[r.state], () => play('public', r.slot));
+    join.id = `room-${r.slot}`;
+    join.disabled = !['empty', 'open'].includes(r.state);
+    row.append(info, join);
+    return row;
+  }));
+}
+
+async function refreshRooms() {
+  const mine = ++scan;
+  $('browser-error').textContent = '';
+  rooms = Array.from({ length: PUBLIC_SLOTS }, (_, i) => ({ slot: i + 1, state: 'looking' }));
+  drawRooms();
+  try {
+    const found = await probePublic(token, {
+      onRoom: (room) => {
+        if (mine !== scan) return;
+        rooms[room.slot - 1] = { ...room };
+        drawRooms();
+      },
+    });
+    if (mine !== scan) return;
+    rooms = found;
+    drawRooms();
+  } catch (err) {
+    if (mine === scan) $('browser-error').textContent = err.message || 'Could not look for rooms.';
+  }
+}
+
+function showBrowser(on) {
+  $('browser').hidden = !on;
+  $('menu').hidden = on;
+  if (on) refreshRooms();
+  else scan++;
+}
+
+// ------------------------------------------------------------ starting
+let busy = false;
+const tell = (text) => { $('menu-error').textContent = $('browser-error').textContent = text; };
+
+// kind: host | join | solo | public (slot 0 = quick join)
+async function play(kind, slot = 0) {
   if (busy) return;
   const name = $('name').value.trim() || 'Raccoon';
   const code = cleanCode($('code').value);
   if (kind === 'join' && code.length !== 5) {
-    $('menu-error').textContent = 'Enter the 5-letter party code.';
+    tell('Enter the 5-letter party code.');
     return;
   }
   busy = true;
   store.set('name', name);
-  $('menu-error').textContent = 'Allow the microphone when asked (or block it to play without)…';
+  tell('Allow the microphone when asked (or block it to play without)…');
   let audio;
   let voice;
   try {
@@ -68,17 +148,20 @@ async function play(kind) {
     audio.resume();
     voice = new Voice(audio);
     await voice.init();
-    $('menu-error').textContent = 'Getting into position…';
+    tell(kind === 'public' ? 'Looking for a party… (empty rooms take a few seconds to check)' : 'Getting into position…');
     let session;
-    if (kind === 'join') session = await joinRoom(code, name);
+    if (kind === 'join') session = await joinRoom(code, name, token);
     else if (kind === 'host') session = await hostRoom();
+    else if (kind === 'public') session = await enterPublic({ name, token, slot });
     else session = soloRoom();
+    // Decided before anybody can be called.
+    if (session.slot && $('startmuted').checked) voice.setMuted(true);
     await start({ session, audio, voice, name });
   } catch (err) {
     console.error(err);
     voice?.close();
     audio?.ctx.close();
-    $('menu-error').textContent = err.message || 'Something went wrong.';
+    tell(err.message || 'Something went wrong.');
     busy = false;
   }
 }
@@ -94,18 +177,26 @@ async function start({ session, audio, voice, name }) {
   let game = null;
   if (session.isHost) game = await runHost(session, name);
   else {
-    session.on('closed', () => ended('The host left, and took the party with them.'));
-    client.onFull = () => ended('That party already has four raccoons.');
+    session.on('closed', () => ended('The host left, and took the party with them.', session.slot));
+    client.onFull = () => ended('That party already has four raccoons.', session.slot);
+    client.onKicked = () => {
+      ended('The host removed you from the room.');
+      session.close();
+    };
   }
 
   $('menu').hidden = true;
+  $('browser').hidden = true;
+  scan++;
   $('hud').hidden = false;
   if (voice.failed) hud.toast(voice.failed, 'bad');
 
-  if (session.code) {
-    const url = `${location.origin}${location.pathname}#${session.code}`;
+  if (session.code || session.slot) {
+    const tag = session.slot ? `public-${session.slot}` : session.code;
+    const url = `${location.origin}${location.pathname}#${tag}`;
     $('invite').hidden = false;
-    $('invite-code').textContent = session.code;
+    $('invite-label').textContent = session.slot ? 'Public room' : 'Party';
+    $('invite-code').textContent = session.slot || session.code;
     $('invite').onclick = async () => {
       try {
         await navigator.clipboard.writeText(url);
@@ -114,7 +205,11 @@ async function start({ session, audio, voice, name }) {
         hud.toast(url);
       }
     };
-    if (session.isHost) history.replaceState(null, '', `#${session.code}`);
+    if (session.isHost) history.replaceState(null, '', `#${tag}`);
+  }
+  if (session.slot) {
+    hud.toast(`Public room: strangers can hear you. M mutes you, Esc to mute ${session.isHost ? 'or remove ' : ''}others.`, 'bad');
+    if (voice.muted) hud.toast('Your mic is muted. Press M to talk.');
   }
 
   wireMenus({ audio, voice, input, hud, session, canvas, client });
@@ -137,16 +232,23 @@ async function runHost(session, name) {
   const { HostGame } = await import('./sim/host.js');
   const RAPIER = (await import('../vendor/rapier.mjs')).default;
   await RAPIER.init();
+  const open = session.slot > 0;
   const game = new HostGame(RAPIER, {
     send: (id, msg) => session.send(id, msg),
     broadcast: (msg) => session.broadcast(msg),
-    save: (progress) => store.set('campaign', progress),
+    // Strangers play with a fresh stash: your own savings stay yours.
+    save: open ? () => {} : (progress) => store.set('campaign', progress),
     hostId: session.id,
-  }, { campaign });
+  }, { campaign: open ? { ...newCampaign(), venue: campaign.venue } : campaign, open });
   session.on('join', (id, who) => game.addPlayer(id, who));
   session.on('leave', (id) => game.removePlayer(id));
   session.on('client-message', (id, msg) => game.handle(id, msg));
   game.addPlayer(session.id, name);
+  if (open) {
+    session.describe = () => ({
+      name, players: game.players.size, venue: game.level.venue.name, night: game.night, phase: game.phase,
+    });
+  }
 
   // Keeps ticking when the host's tab is in the background.
   let last = performance.now();
@@ -180,13 +282,39 @@ function wireMenus({ audio, voice, input, hud, session, canvas, client }) {
     $(key).value = settings[key];
     $(key).oninput = () => { settings[key] = Number($(key).value); apply(); };
   }
+
+  // Everyone else in the room, with a mute button (and, for the host, a door).
+  const drawCrew = () => {
+    const others = [...client.players.values()].filter((p) => p.id !== session.id);
+    $('crew').replaceChildren(...others.map((p) => {
+      const row = make('div', 'mate');
+      const who = make('b', '', p.name);
+      who.style.color = `#${p.color.toString(16).padStart(6, '0')}`;
+      const mute = button(voice.blocked.has(p.id) ? 'Unmute' : 'Mute', () => {
+        voice.block(p.id, !voice.blocked.has(p.id));
+        drawCrew();
+      });
+      mute.dataset.act = 'mute';
+      row.append(who, mute);
+      if (session.isHost) {
+        const out = button('Remove', () => session.kick(p.id));
+        out.dataset.act = 'kick';
+        row.append(out);
+      }
+      return row;
+    }));
+  };
+  client.onRoster = drawCrew;
+
   let lockLostAt = 0;
   const pause = (on) => {
     $('pause').hidden = !on;
     input.releaseAll();
     input.enabled = !on;
-    if (on) document.exitPointerLock?.();
-    else input.lock();
+    if (on) {
+      drawCrew();
+      document.exitPointerLock?.();
+    } else input.lock();
   };
   $('resume').onclick = () => pause(false);
   $('quit').onclick = () => { session.close(); location.href = location.pathname; };
@@ -230,6 +358,7 @@ function wireMenus({ audio, voice, input, hud, session, canvas, client }) {
   document.addEventListener('pointerlockchange', () => {
     if (!document.pointerLockElement && $('results').hidden && $('chatform').hidden && $('pause').hidden) {
       lockLostAt = performance.now();
+      drawCrew();
       $('pause').hidden = false;
       input.releaseAll();
       input.enabled = false;
@@ -237,15 +366,36 @@ function wireMenus({ audio, voice, input, hud, session, canvas, client }) {
   });
 }
 
-function ended(reason) {
+// `slot` set means there's a public room to jump back into.
+function ended(reason, slot = 0) {
+  if (!$('gameover').hidden) return; // the first reason is the real one
   document.exitPointerLock?.();
   $('gameover-text').textContent = reason;
   $('gameover').hidden = false;
+  $('rejoin').hidden = !slot;
+  $('rejoin').onclick = () => {
+    // A fresh page is the simplest clean slate.
+    sessionStorage.setItem('onguy.rejoin', slot);
+    location.href = location.pathname;
+  };
 }
 
 $('host').onclick = () => play('host');
 $('join').onclick = () => play('join');
 $('solo').onclick = () => play('solo');
+$('public').onclick = () => (linked && linked <= PUBLIC_SLOTS ? play('public', linked) : showBrowser(true));
+$('quick').onclick = () => play('public');
+$('refresh').onclick = () => { if (!busy) refreshRooms(); };
+$('browser-back').onclick = () => { if (!busy) showBrowser(false); };
+$('startmuted').checked = store.get('startmuted', false);
+$('startmuted').onchange = () => store.set('startmuted', $('startmuted').checked);
 $('code').oninput = () => { $('code').value = cleanCode($('code').value); };
 $('code').onkeydown = (e) => { if (e.code === 'Enter') play('join'); };
 $('gameover-back').onclick = () => { location.href = location.pathname; };
+
+// Coming back from a room whose host left.
+const rejoin = Number(sessionStorage.getItem('onguy.rejoin')) || 0;
+if (rejoin) {
+  sessionStorage.removeItem('onguy.rejoin');
+  play('public', rejoin);
+}

@@ -26,11 +26,16 @@ const itemRadius = (type) => {
   return (w + h + d) / 6;
 };
 const finite = (v, fallback = 0) => (Number.isFinite(v) ? v : fallback);
+// In public rooms: how long before the next night starts by itself, and how
+// long a motionless passenger can stay in the coat.
+export const PUBLIC_RESULTS_SECONDS = 45;
+export const IDLE_SECONDS = 75;
 const freshStats = () => ({ falls: 0, knees: 0, loot: 0, snacks: 0, caught: 0, smashed: 0 });
 
 export class HostGame {
-  constructor(RAPIER, io, { seed = (Math.random() * 1e9) | 0, campaign } = {}) {
+  constructor(RAPIER, io, { seed = (Math.random() * 1e9) | 0, campaign, open = false } = {}) {
     this.R = RAPIER;
+    this.open = open; // a public room, full of strangers
     this.io = io; // { send(id, msg), broadcast(msg), save?(campaign), hostId? }
     this.players = new Map();
     this.campaign = cleanCampaign(campaign);
@@ -166,6 +171,8 @@ export class HostGame {
       color,
       input: { keys: 0, yaw: 0, pitch: 0, mic: 0, aim: null },
       epoch: 0,
+      idle: 0,
+      chatted: 0,
       pusher: new Pusher(this.R, this.world, this.R.ColliderDesc.ball(0.22)),
       stats: freshStats(),
     };
@@ -235,7 +242,10 @@ export class HostGame {
     const p = this.players.get(id);
     if (!p || !msg) return;
     const boss = id === this.hostId;
+    if (msg.t === 'act' || msg.t === 'chat' || msg.t === 'buy' || msg.t === 'equip') p.idle = 0;
     if (msg.t === 'in') {
+      const { keys, yaw, pitch } = p.input;
+      if ((msg.k | 0) !== keys || Math.abs(finite(msg.y) - yaw) > 0.01 || Math.abs(finite(msg.p) - pitch) > 0.01 || msg.m > 0.2) p.idle = 0;
       p.input.keys = msg.k | 0;
       p.input.yaw = finite(msg.y);
       p.input.pitch = clamp(finite(msg.p), -1.4, 1.4);
@@ -249,6 +259,8 @@ export class HostGame {
       this.act(p, msg.a, msg.n);
     } else if (msg.t === 'chat') {
       const text = String(msg.text || '').slice(0, 80);
+      if (Date.now() - p.chatted < 700) return; // no flooding
+      p.chatted = Date.now();
       if (text) this.io.broadcast({ t: 'ev', e: 'chat', id: p.id, name: p.name, text });
     } else if (msg.t === 'next' && boss && this.phase === 'results') {
       this.chooseVenue(msg.venue);
@@ -668,7 +680,11 @@ export class HostGame {
   // ---------------------------------------------------------------- simulation
   tick(dt = 1 / 60) {
     this.tick_++;
-    if (this.phase === 'results') return;
+    if (this.phase === 'results') {
+      // Nobody should be stuck waiting on a stranger to press a button.
+      if (this.open && (this.resultsT -= dt) <= 0) this.newRound();
+      return;
+    }
     this.climbLock -= dt;
     this.whyT -= dt;
     if (!this.prompt) this.replied = false;
@@ -684,7 +700,8 @@ export class HostGame {
   }
 
   tickGuy(dt) {
-    const free = [...this.players.values()].filter((p) => !p.caught);
+    // Don't make everyone wait for somebody who has wandered off.
+    const free = [...this.players.values()].filter((p) => !p.caught && !(this.open && !p.inCoat && p.idle > 30));
     this.lastBump = 0;
     if (!this.guy) {
       this.guyLegs.park();
@@ -858,6 +875,12 @@ export class HostGame {
 
   tickPlayers(dt) {
     for (const p of this.players.values()) {
+      p.idle += dt;
+      if (this.open && p.inCoat && p.idle > IDLE_SECONDS) {
+        p.idle = 0;
+        this.leaveCoat(p, false);
+        this.toast(`${p.name} dozed off and slid out of the coat.`);
+      }
       p.stun -= dt;
       p.seenT -= dt;
       if (p.inCoat || p.caught) { p.pusher.park(); continue; }
@@ -1026,7 +1049,9 @@ export class HostGame {
       coatLoot, stash: this.stash, eaten: this.eaten, bonus: this.bonus, busted: this.busted,
       tasks: this.tasks.map((t) => ({ text: TASKS[t.id].text, done: t.done })),
       awards, campaign: this.campaign,
+      auto: this.open ? PUBLIC_RESULTS_SECONDS : 0,
     };
+    this.resultsT = PUBLIC_RESULTS_SECONDS;
     this.io.broadcast(this.result);
   }
 

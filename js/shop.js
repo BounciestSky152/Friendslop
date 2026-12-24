@@ -38,6 +38,9 @@ export class Shop {
     this.tab = result ? 'report' : 'upgrades';
     this.venue = campaign.venue;
     this.root.hidden = false;
+    clearInterval(this.clock);
+    this.until = result?.auto ? Date.now() + result.auto * 1000 : 0;
+    if (this.until) this.clock = setInterval(() => this.countdown(), 500);
     this.render();
   }
 
@@ -48,8 +51,16 @@ export class Shop {
   }
 
   close() {
+    clearInterval(this.clock);
+    this.until = 0;
     this.root.hidden = true;
     this.result = null;
+  }
+
+  countdown() {
+    const label = this.root.querySelector('#countdown');
+    const left = Math.max(0, Math.ceil((this.until - Date.now()) / 1000));
+    if (label) label.textContent = `Next night starts by itself in ${left}s`;
   }
 
   render() {
@@ -67,6 +78,7 @@ export class Shop {
     card.append(bank, tabs, this[this.tab](), this.footer());
     this.root.replaceChildren(card);
     this.root.scrollTop = scroll;
+    if (this.until) this.countdown();
   }
 
   report() {
@@ -167,6 +179,11 @@ export class Shop {
 
   footer() {
     const foot = el('div', 'foot');
+    if (this.until) {
+      const label = el('p', 'dim');
+      label.id = 'countdown';
+      foot.append(label);
+    }
     if (!this.isHost) {
       foot.append(el('p', 'dim', this.result ? 'Waiting for the host to pick the next gig…' : `Tonight: ${venueById(this.campaign.venue).name}`));
       if (!this.result) foot.append(button('primary', 'Back to the alley', () => this.actions.close()));

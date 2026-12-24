@@ -7,6 +7,9 @@ export class Voice {
     this.muted = false;
     this.floor = 0.012;
     this.links = new Map(); // peerId -> audio graph
+    this.allowed = new Set(); // who is in our room
+    this.waiting = new Map(); // calls from people we don't know (yet)
+    this.blocked = new Set(); // people this player muted
     this.analyser = null;
     this.data = null;
     this.worklet = null;
@@ -63,9 +66,39 @@ export class Voice {
     if (!peer) return;
     this.peer = peer;
     peer.on('call', (call) => {
+      // Anyone who knows our address can ring it, and public room addresses are
+      // no secret. Only pick up for people the host says are in the room.
+      this.waiting.get(call.peer)?.close();
+      this.waiting.set(call.peer, call);
+      setTimeout(() => {
+        if (this.waiting.get(call.peer) !== call) return;
+        this.waiting.delete(call.peer);
+        call.close();
+      }, 15000);
+      this.admit();
+    });
+  }
+
+  // The room's current members, from the host.
+  allow(ids) {
+    this.allowed = new Set(ids);
+    this.admit();
+  }
+
+  admit() {
+    for (const [id, call] of this.waiting) {
+      if (!this.allowed.has(id)) continue;
+      this.waiting.delete(id);
       call.answer(this.outgoing());
       this.wire(call);
-    });
+    }
+  }
+
+  block(id, blocked) {
+    if (blocked) this.blocked.add(id);
+    else this.blocked.delete(id);
+    const gain = this.links.get(id)?.nodes?.gain;
+    if (gain) gain.gain.value = blocked ? 0 : 1;
   }
 
   call(id) {
@@ -99,6 +132,7 @@ export class Voice {
       panner.refDistance = 1.6;
       panner.rolloffFactor = 1.4;
       const gain = ctx.createGain();
+      gain.gain.value = this.blocked.has(id) ? 0 : 1;
       source.connect(shift).connect(muffle).connect(panner).connect(gain).connect(this.audio.voiceBus);
       link.nodes = { element, source, shift, muffle, panner, gain };
     });

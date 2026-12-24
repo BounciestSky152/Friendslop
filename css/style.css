@@ -171,6 +171,22 @@ select { flex: 1; font: inherit; font-weight: 800; padding: 9px 10px; border-rad
 .campaign { font-weight: 800; font-size: 14px; margin: -4px 0; }
 button.link { border: 0; background: none; box-shadow: none; padding: 0 0 0 8px; font-size: 13px; text-decoration: underline; opacity: .65; }
 
+.caution { background: #ffe1e6; border: 3px solid var(--pink); border-radius: 12px; padding: 9px 12px; font-weight: 700; font-size: 14px; }
+.check { justify-content: flex-start; font-size: 14px; }
+.check input { width: 18px; height: 18px; accent-color: var(--pink); }
+#rooms { display: flex; flex-direction: column; gap: 6px; }
+.room, .mate { display: flex; align-items: center; gap: 10px; border: 3px solid rgb(42 22 48 / 18%); border-radius: 12px; padding: 6px 10px; }
+.room div { flex: 1; display: flex; flex-direction: column; }
+.room small { opacity: .75; }
+.room[data-state="open"] { border-color: #2f8a3a; }
+.room button { min-width: 76px; font-size: 15px; padding: 6px 10px; }
+#crew { display: flex; flex-direction: column; gap: 6px; }
+#crew:empty { display: none; }
+.mate b { flex: 1; font-size: 17px; text-shadow: 0 1px 0 var(--ink); }
+.mate button { font-size: 14px; padding: 4px 10px; }
+#browser-error, #menu-error { min-height: 1.2em; }
+#browser-error { color: #c0293c; font-weight: 800; }
+
 @keyframes flash { 0% { opacity: 1; } }
 @keyframes throb { to { transform: scale(1.06); } }
 @keyframes shake { 25% { translate: -2px 1px; } 75% { translate: 2px -1px; } }

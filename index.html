@@ -33,7 +33,7 @@
       <div id="prompt" hidden></div>
     </div>
 
-    <button id="invite" class="panel" hidden>Party <b id="invite-code"></b><small>click to copy invite</small></button>
+    <button id="invite" class="panel" hidden><span id="invite-label">Party</span> <b id="invite-code"></b><small>click to copy invite</small></button>
 
     <div id="flash"></div>
     <div id="gadgets" class="panel" hidden></div>
@@ -62,6 +62,7 @@
   <div id="pause" class="screen" hidden>
     <div class="card">
       <h2>Paused (the party isn’t)</h2>
+      <div id="crew"></div>
       <label>Mouse sensitivity <input id="sensitivity" type="range" min="0.3" max="2.5" step="0.1"></label>
       <label>Volume <input id="volume" type="range" min="0" max="1" step="0.05"></label>
       <label>Music <input id="music" type="range" min="0" max="1" step="0.05"></label>
@@ -75,7 +76,24 @@
     <div class="card">
       <h2>Party’s over</h2>
       <p id="gameover-text"></p>
+      <button id="rejoin" class="primary" hidden>Jump back into that public room</button>
       <button id="gameover-back">Back to the menu</button>
+    </div>
+  </div>
+
+  <div id="browser" class="screen" hidden>
+    <div class="card">
+      <h2>Public rooms</h2>
+      <p class="caution">Anyone can walk into these. Strangers will hear your mic, and because players connect straight to each other, they can find out your IP address.</p>
+      <label class="check"><input type="checkbox" id="startmuted"> Start with my mic muted (M turns it on)</label>
+      <button id="quick" type="button" class="primary">Quick join</button>
+      <div id="rooms"></div>
+      <p class="dim">A room lasts as long as the person who opened it stays. Public games start with an empty stash and don’t touch your saved progress.</p>
+      <p id="browser-error"></p>
+      <div class="join">
+        <button id="browser-back" type="button" class="ghost">Back</button>
+        <button id="refresh" type="button">Refresh</button>
+      </div>
     </div>
   </div>
 
@@ -91,6 +109,7 @@
         <input id="code" maxlength="5" placeholder="CODE" autocomplete="off">
         <button id="join">Join friends</button>
       </div>
+      <button id="public">Play with strangers</button>
       <button id="solo" class="ghost">Practice alone (works offline)</button>
       <p id="menu-error"></p>
       <ol class="how">
