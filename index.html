@@ -2,7 +2,14 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#2a1630">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="One Guy">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="assets/icon-180.png">
   <title>TOTALLY ONE GUY</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🦝</text></svg>">
   <link rel="stylesheet" href="css/style.css">
@@ -13,7 +20,8 @@
   <div id="hud" hidden>
     <div id="mask"></div>
     <div id="pins"></div>
-    <div id="pip" hidden><span>● SECURITY CAM · V</span></div>
+    <div id="pip" hidden><span>● SECURITY CAM<span class="keys"> · V</span></span></div>
+    <div id="touch" hidden></div>
 
     <div id="topleft" class="panel">
       <div class="row"><b id="night"></b><span id="room"></span></div>
@@ -66,7 +74,7 @@
       <label>Mouse sensitivity <input id="sensitivity" type="range" min="0.3" max="2.5" step="0.1"></label>
       <label>Volume <input id="volume" type="range" min="0" max="1" step="0.05"></label>
       <label>Music <input id="music" type="range" min="0" max="1" step="0.05"></label>
-      <p class="dim">M mute mic · V security cam · Tab role card · Enter chat<br>Z use gadget · X switch gadget · B black market (in the alley)</p>
+      <p class="dim keys">M mute mic · V security cam · Tab role card · Enter chat<br>Z use gadget · X switch gadget · B black market (in the alley)</p>
       <button id="resume">Back to being a man</button>
       <button id="quit" class="ghost">Leave party</button>
     </div>
@@ -80,6 +88,8 @@
       <button id="gameover-back">Back to the menu</button>
     </div>
   </div>
+
+  <div id="rotate"><b>Turn your phone sideways</b><span>One guy is wider than he looks.</span></div>
 
   <div id="browser" class="screen" hidden>
     <div class="card">
@@ -99,7 +109,7 @@
 
   <div id="menu" class="screen">
     <div class="card">
-      <h1>TOTALLY<br>ONE GUY</h1>
+      <h1>TOTALLY <br>ONE GUY</h1>
       <p class="tag">Up to four raccoons. One trench coat. Zero suspicion.</p>
       <label>Raccoon name <input id="name" maxlength="16" autocomplete="off"></label>
       <label>Tonight’s gig <select id="venue"></select></label>
@@ -119,6 +129,7 @@
         <li><b>Spend it.</b> Upgrades, gadgets and silly hats between nights.</li>
       </ol>
       <p class="dim">Headphones and a mic recommended: your voice is the guy’s voice.</p>
+      <p class="dim" id="ios-tip" hidden>On iPhone, for full screen: tap Share, then “Add to Home Screen”.</p>
     </div>
   </div>
 

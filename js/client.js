@@ -15,6 +15,7 @@ import {
 import { shakeSpot } from './sim/npc.js';
 import { K, EVENTS } from './sim/protocol.js';
 import { Raccoon } from './raccoon.js';
+import { isTouch } from './device.js';
 import { ROLE_INFO } from './hud.js';
 
 const PART_NAME = { legs: 'legs', left: 'left arm', right: 'right arm', head: 'head' };
@@ -26,10 +27,11 @@ const itemRadius = (type) => {
 };
 
 export class Client {
-  constructor({ session, audio, voice, hud, input, settings, canvas }) {
-    Object.assign(this, { session, audio, voice, hud, input, settings, canvas });
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-    this.sharpness = Math.min(devicePixelRatio, 1.5);
+  constructor({ session, audio, voice, hud, input, settings, canvas, touch = null }) {
+    Object.assign(this, { session, audio, voice, hud, input, settings, canvas, touch });
+    // Phone screens are dense and their chips are small: render a bit softer.
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: !isTouch });
+    this.sharpness = Math.min(devicePixelRatio, isTouch ? 1.25 : 1.5);
     this.renderer.setPixelRatio(this.sharpness);
     this.slow = 0;
     this.camera = new THREE.PerspectiveCamera(75, 1, 0.04, 90);
@@ -327,7 +329,7 @@ export class Client {
         play('fall', where);
         this.burst(where, 0xd8cdb8, 16, 2.5);
         this.shake = 0.5;
-        this.hud.banner('THE GUY FELL APART', 'Scramble! E near the coat to climb back in (order matters)');
+        this.hud.banner('THE GUY FELL APART', `Scramble! ${isTouch ? 'Get' : 'E'} near the coat ${isTouch ? 'and tap Climb in' : 'to climb back in'} (order matters)`);
         break;
       }
       case 'stand':
@@ -536,6 +538,7 @@ export class Client {
     const s = this.snap;
     if (!s) {
       if (this.scene) this.renderer.render(this.scene, this.camera);
+      this.touch?.update(null);
       return;
     }
     const roles = this.myRoles();
@@ -574,6 +577,7 @@ export class Client {
     this.updateHud(dt, s, roles, mic);
     this.render(s);
     this.hud.updatePins(dt, this.camera);
+    this.touch?.update(this.controls(s, roles));
   }
 
   // Contraptions, gadgets, lighting and the roll of the ship.
@@ -594,6 +598,82 @@ export class Client {
     const dark = s.ev?.[0] === 'blackout';
     for (const l of this.lights) l.intensity = lerp(l.intensity, l.userData.power * (dark ? 0.09 : 1), damp(8, dt));
     this.tilt = lerp(this.tilt, s.st.tilt || 0, damp(8, dt));
+  }
+
+  controls(s, roles) {
+    if (this.resultsShown || this.shop.isOpen || !this.input.enabled) return null;
+    const left = [];
+    const right = [];
+    const top = [
+      { id: 'menu', label: 'Menu', action: 'menu' },
+      { id: 'mic', label: this.voice.muted ? 'Mic off' : 'Mic on', action: 'mic', lit: !this.voice.muted },
+      { id: 'chat', label: 'Chat', action: 'chat' },
+    ];
+    const tap = (id, label, code, extra) => ({ id, label, code, type: 'tap', ...extra });
+    const hold = (id, label, code) => ({ id, label, code, type: 'hold' });
+    const toggle = (id, label, code, onLabel) => ({ id, label, code, type: 'toggle', onLabel });
+    let stick = false;
+
+    if (!roles.length) {
+      const me = this.raccoons.get(this.me);
+      stick = !me?.caught;
+      if (stick) {
+        const verb = this.useVerb(s);
+        if (verb) right.push(tap('use', verb, 'KeyE', { big: true }));
+        right.push(hold('jump', 'Jump', 'Space'), tap('swat', 'Swat', 'Mouse0'));
+        const nearCoat = !s.guy && Math.hypot(this.rac.pos.x - s.cp[0], this.rac.pos.z - s.cp[1]) < 1.6;
+        if (nearCoat || this.touch.isOn('drag')) right.push(toggle('drag', 'Drag coat', 'KeyF', 'Let go'));
+      }
+    } else if (!s.guy) {
+      right.push(tap('stand', 'Stand up', 'Space', { big: true }));
+      top.push(tap('bail', 'Hop out', 'KeyG'));
+    } else {
+      const legs = roles.includes('legs');
+      const head = roles.includes('head');
+      const arms = roles.filter((r) => r === 'left' || r === 'right');
+      stick = legs || head;
+      // Someone with no stick can use their left thumb for grabbing.
+      const paws = stick ? right : left;
+      if (arms.length === 2) {
+        paws.push(toggle('grabL', 'Left paw', 'Mouse0', 'Let go L'), toggle('grabR', 'Right paw', 'Mouse2', 'Let go R'));
+      } else if (arms.length === 1) {
+        paws.push({ ...toggle('grab', 'Grab', 'Mouse0', 'Let go'), big: true });
+      }
+      if (arms.length) {
+        const kinds = arms.map((side) => this.items.get(s.held[side === 'left' ? 0 : 1])).filter(Boolean).map((it) => ITEMS[it.type].kind);
+        if (kinds.includes('loot')) right.push(tap('pocket', 'Pocket', 'KeyF', { big: true }));
+        if (kinds.includes('food') || this.touch.isOn('feed')) right.push(toggle('feed', 'Feed', 'KeyF', 'Feeding'));
+      }
+      if (head) {
+        const photo = s.ev?.[0] === 'photo';
+        right.push(tap('bite', 'Bite', 'KeyE'));
+        right.push(tap('reply', photo ? 'Cheese!' : 'Reply', `Digit${1 + Math.floor(this.time / 3) % 4}`));
+      }
+      if (legs) right.push(tap('hop', 'Hop', 'Space'), tap('clench', 'Clench', 'KeyC'));
+      if (legs && head) left.push(hold('leanL', 'Lean ◀', 'KeyQ'), hold('leanR', 'Lean ▶', 'KeyR'));
+      top.push(tap('cam', 'Cam', 'KeyV'), tap('bail', 'Hop out', 'KeyG'));
+    }
+
+    const owned = this.ownedGadgets();
+    if (owned.length) {
+      right.push(tap('gadget', `${GADGETS[this.gadget]?.name.split(' ').pop()} ×${this.campaign.gadgets[this.gadget] || 0}`, 'KeyZ'));
+      if (owned.length > 1) top.push(tap('swap', 'Swap', 'KeyX'));
+    }
+    if (s.ph === 'alley') top.push({ id: 'shop', label: 'Shop', action: 'shop' });
+    return { stick, left, right, top };
+  }
+
+  // The label for the raccoon's "use" button, from the same hint keyboards see.
+  useVerb(s) {
+    const hint = this.useHint(s, false);
+    if (!hint) return '';
+    const what = hint.replace(/^E: /, '');
+    if (what.startsWith('climb')) return 'Climb in';
+    if (what.startsWith('stuff')) return 'Stash';
+    if (what.startsWith('grab')) return 'Pick up';
+    if (what.startsWith('drop')) return 'Drop';
+    if (what.startsWith('free')) return 'Free them';
+    return 'Use';
   }
 
   updateGuy(dt, s) {
@@ -963,14 +1043,14 @@ export class Client {
     const warnings = [];
     if (s.guy && s.guy[16]) {
       // The legs can't see their own tail: someone has to tell them.
-      if (roles.length === 4) warnings.push('YOUR TAIL IS OUT: press C');
-      else if (inCoat && !roles.includes('legs')) warnings.push('THE TAIL IS OUT! Tell the legs to press C');
+      if (roles.length === 4) warnings.push(`YOUR TAIL IS OUT: ${isTouch ? 'tap Clench' : 'press C'}`);
+      else if (inCoat && !roles.includes('legs')) warnings.push(`THE TAIL IS OUT! Tell the legs to ${isTouch ? 'CLENCH' : 'press C'}`);
     }
-    if (!s.guy && inCoat) warnings.push(`In the coat (${s.coat.length}). Waiting for the others… Space to stand up now`);
+    if (!s.guy && inCoat) warnings.push(`In the coat (${s.coat.length}). Waiting for the others… ${isTouch ? 'Tap Stand up to go now' : 'Space to stand up now'}`);
     if (s.exit > 0.05) warnings.push(`Leaving the party… ${(CFG.round.exitSeconds - s.exit).toFixed(1)}`);
     const me = this.raccoons.get(this.me);
     if (me?.caught) warnings.push('You are in the crate. Scream for help.');
-    if (s.ph === 'alley' && !s.guy && !inCoat) warnings.push('Everyone into the coat! (walk up to it, press E)');
+    if (s.ph === 'alley' && !s.guy && !inCoat) warnings.push(`Everyone into the coat! (walk up to it, ${isTouch ? 'tap Climb in' : 'press E'})`);
     if (s.st.warn) warnings.push('A BIG ONE IS COMING');
     if (b && inCoat) warnings.push(...this.handHints(s, roles));
     this.hud.warnings(warnings);
@@ -983,11 +1063,11 @@ export class Client {
 
     const label = this.target
       ? `${ITEMS[this.target.item.type].name}${ITEMS[this.target.item.type].value ? ` · $${ITEMS[this.target.item.type].value}` : ''}${this.target.near ? '' : ' (too far)'}`
-      : this.useHint(s, inCoat);
+      : isTouch ? '' : this.useHint(s, inCoat);
     this.hud.text('target', label);
     document.getElementById('target').classList.toggle('low', this.mode === 'raccoon');
     this.hud.show('crosshair', this.mode === 'arms' || this.mode === 'head');
-    this.hud.show('click-hint', !this.resultsShown && !this.shop.isOpen && document.pointerLockElement !== this.canvas);
+    this.hud.show('click-hint', !isTouch && !this.resultsShown && !this.shop.isOpen && document.pointerLockElement !== this.canvas);
 
     // Musical statues only works if the music really stops.
     const hush = s.ev && ((s.ev[0] === 'statues' && s.ev[1] === 'live') || s.ev[0] === 'blackout');
@@ -1009,11 +1089,11 @@ export class Client {
       const def = ITEMS[it.type];
       if (def.kind === 'food') {
         const near = it.mesh.position.distanceTo(m) < 0.55;
-        if (near && head) return ['SNACK! Press E to bite'];
+        if (near && head) return [`SNACK! ${isTouch ? 'Tap Bite' : 'Press E to bite'}`];
         if (near && arms) return ['Tell the head to BITE (E)'];
-        if (arms) return [`Hold F to feed the head the ${def.name}`];
+        if (arms) return [`${isTouch ? 'Tap Feed' : 'Hold F'} to feed the head the ${def.name}`];
       } else if (def.kind === 'loot' && arms) {
-        return [`Press F to pocket the ${def.name}`];
+        return [`${isTouch ? 'Tap Pocket' : 'Press F'} to pocket the ${def.name}`];
       }
     }
     return [];
@@ -1053,7 +1133,7 @@ export class Client {
           : `ARMS: shake ${n.name}'s hand!`;
       } else {
         text = roles.includes('head')
-          ? `${n.name} wants a chat. Talk into your mic, or press 1–4`
+          ? `${n.name} wants a chat. Talk into your mic, or ${isTouch ? 'tap Reply' : 'press 1–4'}`
           : `HEAD: answer ${n.name}! (everyone else, shush)`;
       }
     }
@@ -1113,8 +1193,10 @@ export class Client {
     const show = this.settings.cam && b && inCoat && !this.resultsShown && this.mode !== 'legs' && innerWidth > 640;
     this.hud.show('pip', !!show);
     if (!show) return;
-    const w = Math.round(Math.min(340, innerWidth * 0.26));
+    const w = Math.round(Math.min(isTouch ? 190 : 340, innerWidth * 0.26));
     const h = Math.round(w * 0.64);
+    // Distance from the bottom: above the desktop mic meter, or under the phone toolbar.
+    const y = isTouch ? Math.max(8, innerHeight - h - 118) : 120;
     const room = roomAt(this.level.rooms, b.x, b.z);
     if (room) {
       const inset = 0.45;
@@ -1132,12 +1214,12 @@ export class Client {
     const u = this.guyMesh.userData;
     u.neck.visible = u.torso.visible = true;
     const x = innerWidth - w - 16;
-    r.setViewport(x, 120, w, h);
-    r.setScissor(x, 120, w, h);
+    r.setViewport(x, y, w, h);
+    r.setScissor(x, y, w, h);
     r.setScissorTest(true);
     r.render(this.scene, this.spyCamera);
     r.setScissorTest(false);
     const pip = document.getElementById('pip');
-    Object.assign(pip.style, { width: `${w}px`, height: `${h}px`, right: '16px', bottom: '120px' });
+    Object.assign(pip.style, { width: `${w}px`, height: `${h}px`, right: '16px', bottom: `${y}px` });
   }
 }

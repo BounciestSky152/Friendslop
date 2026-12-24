@@ -2,6 +2,7 @@
 // only ever go in through textContent.
 import { UPGRADES, GADGETS, HATS, COATS, priceOf } from './progress.js';
 import { VENUES, venueById } from './venues/index.js';
+import { isTouch } from './device.js';
 
 const hex = (n) => `#${n.toString(16).padStart(6, '0')}`;
 const el = (tag, className, text) => {
@@ -145,7 +146,7 @@ export class Shop {
 
   gadgets() {
     const box = el('div', 'pane wares');
-    box.append(el('p', 'dim', 'Used during the party: Z to use, X to switch.'));
+    box.append(el('p', 'dim', `Used during the party: ${isTouch ? 'tap the gadget button, Swap to switch' : 'Z to use, X to switch'}.`));
     for (const [id, g] of Object.entries(GADGETS)) {
       box.append(this.ware('gadget', id, g.name, g.desc, el('span', 'pips', `×${this.campaign.gadgets[id] || 0}`)));
     }

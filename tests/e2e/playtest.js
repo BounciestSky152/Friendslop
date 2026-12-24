@@ -138,6 +138,7 @@ try {
   await shot(all[0], '03-legs-view');
   await shot(all[1], '04-left-arm-view');
   await shot(all[3], '05-head-view');
+  for (const p of all) assert.equal(await p.isVisible('#balance'), true, 'everyone in the coat sees the balance gauge');
 
   // The legs walk the guy through the front door.
   await all[0].keyboard.down('w');

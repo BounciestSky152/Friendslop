@@ -8,8 +8,9 @@
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-html, body { margin: 0; height: 100%; overflow: hidden; background: #141433; color: var(--paper); user-select: none; }
-#view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; outline: none; }
+html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; background: #141433; color: var(--paper); user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+#view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; outline: none; touch-action: none; }
+button { touch-action: manipulation; }
 
 #hud { position: fixed; inset: 0; pointer-events: none; text-shadow: 0 2px 0 rgb(0 0 0 / 60%); }
 .panel { background: rgb(33 16 40 / 78%); border: 3px solid rgb(255 244 220 / 25%); border-radius: 14px; padding: 8px 12px; }
@@ -91,7 +92,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #141433; col
 }
 
 #pip { position: absolute; border: 3px solid var(--paper); border-radius: 10px; }
-#pip span { position: absolute; left: 6px; top: 4px; font-size: 11px; font-weight: 900; color: var(--pink); }
+#pip > span { position: absolute; left: 6px; top: 4px; font-size: 11px; font-weight: 900; color: var(--pink); }
 
 #click-hint { position: absolute; left: 50%; top: 76%; transform: translateX(-50%); background: rgb(0 0 0 / 60%); padding: 6px 14px; border-radius: 20px; font-size: 14px; }
 
@@ -196,4 +197,73 @@ button.link { border: 0; background: none; box-shadow: none; padding: 0 0 0 8px;
 @media (max-width: 900px) {
   #topleft { width: 210px; font-size: 12px; }
   #rolecard { max-width: 240px; font-size: 11px; }
+}
+
+/* ------------------------------------------------------------ phones */
+#touch { position: absolute; inset: 0; pointer-events: none; }
+#touch .pad { position: absolute; inset: 0; pointer-events: auto; touch-action: none; }
+.stick { position: absolute; width: 116px; height: 116px; margin: -58px 0 0 -58px; border-radius: 50%; border: 3px solid rgb(255 244 220 / 45%); background: rgb(33 16 40 / 35%); }
+.stick i { position: absolute; left: 50%; top: 50%; width: 52px; height: 52px; margin: -26px; border-radius: 50%; background: rgb(255 244 220 / 80%); }
+.stick.sprint { border-color: var(--gold); }
+.cluster { position: absolute; bottom: calc(10px + env(safe-area-inset-bottom)); display: flex; flex-wrap: wrap-reverse; align-items: flex-end; gap: 8px; max-width: 250px; }
+.cluster.right { right: calc(10px + env(safe-area-inset-right)); flex-direction: row-reverse; }
+.cluster.left { left: calc(10px + env(safe-area-inset-left)); max-width: 180px; }
+button.key { pointer-events: auto; touch-action: none; width: 66px; height: 66px; border-radius: 50%; padding: 3px; font-size: 13px; line-height: 1.1; background: rgb(33 16 40 / 70%); color: var(--paper); border: 3px solid rgb(255 244 220 / 60%); box-shadow: none; }
+button.key.big { width: 80px; height: 80px; font-size: 15px; }
+button.key.on { background: var(--gold); color: var(--ink); text-shadow: none; }
+button.key:active { transform: scale(.93); box-shadow: none; }
+.toolbar { position: absolute; top: calc(6px + env(safe-area-inset-top)); right: calc(8px + env(safe-area-inset-right)); width: 196px; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.toolbar button.key { width: auto; min-width: 58px; height: 32px; border-radius: 10px; padding: 0 8px; font-size: 12px; }
+
+body.touch #topleft { top: 6px; left: calc(6px + env(safe-area-inset-left)); width: 176px; font-size: 10px; padding: 5px 8px; }
+body.touch #haul { font-size: 17px; }
+body.touch #tasks { margin-top: 4px; padding-left: 13px; line-height: 1.25; }
+body.touch .meter { height: 6px; }
+body.touch #topcenter { top: 4px; width: min(250px, 32vw); }
+body.touch #clock { font-size: 15px; margin: 0; }
+body.touch #susp { padding: 3px 8px; font-size: 12px; }
+body.touch #susp .meter { height: 8px; }
+body.touch #susp small { font-size: 10px; min-height: 12px; }
+body.touch #prompt { font-size: 12px; padding: 4px 8px; margin-top: 4px; }
+body.touch #party b { font-size: 17px; }
+body.touch #party span { font-size: 10px; }
+body.touch #invite { top: calc(86px + env(safe-area-inset-top)); right: calc(8px + env(safe-area-inset-right)); font-size: 11px; padding: 3px 8px; }
+body.touch #invite b { font-size: 14px; }
+body.touch #invite small { display: none; }
+body.touch #rolecard { left: 50%; bottom: 88px; transform: translateX(-50%); max-width: none; padding: 1px 10px; white-space: nowrap; }
+body.touch #rolecard b { font-size: 12px; }
+body.touch #rolecard span, body.touch #rolecard .crew, body.touch #gadgets, body.touch .keys { display: none; }
+body.touch #balance { width: 78px; margin-left: -39px; bottom: 4px; }
+body.touch #mic { right: auto; left: calc(50% + 46px); bottom: 6px; gap: 4px; }
+body.touch #mic .meter { width: 8px; height: 56px; }
+body.touch #mic small { font-size: 9px; min-width: 0; }
+body.touch #target { font-size: 12px; top: calc(50% + 12px); }
+body.touch #warnings { font-size: 13px; top: 30%; padding: 0 22%; }
+body.touch #banner { top: 24%; }
+body.touch #banner b { font-size: 26px; }
+body.touch #banner span { font-size: 12px; }
+body.touch #toasts { right: auto; left: calc(8px + env(safe-area-inset-left)); top: 174px; align-items: flex-start; max-width: 210px; font-size: 11px; }
+body.touch #toasts div { padding: 4px 8px; text-align: left; }
+body.touch #chatlog { left: calc(8px + env(safe-area-inset-left)); bottom: auto; top: 136px; font-size: 11px; max-width: 220px; }
+body.touch #chatlog div:nth-last-child(n + 3) { display: none; }
+body.touch #chatform { top: 18%; bottom: auto; }
+body.touch .bubble { font-size: 12px; max-width: 200px; padding: 4px 8px; }
+body.touch .handmark { font-size: 34px; }
+
+/* Short screens (a phone on its side) need tighter menus. */
+@media (max-height: 520px) {
+  .screen { padding: 8px; }
+  .card { padding: 12px 16px; gap: 7px; border-width: 3px; }
+  h1 { font-size: 32px; }
+  h1 br { display: none; }
+  h2 { font-size: 22px; }
+  input, select { padding: 6px 10px; }
+  button { padding: 8px 12px; font-size: 16px; }
+  #results .big { font-size: 28px; }
+}
+
+#rotate { display: none; }
+@media (orientation: portrait) {
+  body.touch.ingame #rotate { display: flex; position: fixed; inset: 0; z-index: 4; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 30px; text-align: center; background: rgb(20 14 40 / 94%); }
+  body.touch.ingame #rotate b { font-size: 26px; color: var(--gold); }
 }

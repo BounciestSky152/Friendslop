@@ -80,11 +80,24 @@ Progress is saved in the host's browser.
 | Q / R | Lean (solo) |
 | V, M, Tab, Enter, Esc | Security cam, mute, role card, text chat, menu |
 
+## On a phone
+
+Turn it sideways. The left thumb is a floating stick (walk, or lean; push past
+the rim to run), dragging anywhere else looks and aims, and the buttons change
+with whatever your raccoon can do. Grab and Feed stay on until you tap them
+again.
+
+- On iPhone, use **Share → Add to Home Screen** to play full screen.
+- The security camera starts off to save battery; tap **Cam** for it.
+- If a phone is hosting, keep its screen on and the game in front: switching
+  apps freezes the party.
+- Phones and computers can play in the same room.
+
 ## Play with friends
 
 One person clicks **Start a party** and sends the invite link or 5-letter code.
 The host's browser runs the game, so the host should keep the tab open.
-Headphones recommended. Desktop browsers with a mouse and keyboard only.
+Headphones recommended.
 
 ### Public rooms
 
@@ -142,7 +155,8 @@ npm run test:e2e
 ```
 
 `test:e2e` starts four real browsers that join one party over WebRTC, play and
-shop, then tours every venue in a fifth and tries out the public rooms. It needs
+shop, then tours every venue in a fifth, tries out the public rooms and plays
+on an emulated phone. It needs
 [Playwright](https://playwright.dev) and Chromium installed, and writes
 screenshots to `tests/e2e/out/`.
 

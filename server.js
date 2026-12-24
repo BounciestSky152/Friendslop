@@ -12,7 +12,8 @@ const app = express();
 
 app.get('/peerconfig.json', (req, res) => res.json({ local: true }));
 app.get('/', (req, res) => res.sendFile(path.join(root, 'index.html')));
-for (const dir of ['js', 'css', 'vendor']) app.use(`/${dir}`, express.static(path.join(root, dir)));
+for (const dir of ['js', 'css', 'vendor', 'assets']) app.use(`/${dir}`, express.static(path.join(root, dir)));
+app.get('/manifest.webmanifest', (req, res) => res.sendFile(path.join(root, 'manifest.webmanifest')));
 
 const server = app.listen(port, () => {
   console.log(`\n  TOTALLY ONE GUY is running:  http://localhost:${port}`);

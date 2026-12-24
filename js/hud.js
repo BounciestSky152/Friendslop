@@ -4,6 +4,7 @@ import * as THREE from '../vendor/three.module.js';
 import { CFG } from './config.js';
 import { TASKS, EVENTS } from './sim/protocol.js';
 import { GADGETS } from './progress.js';
+import { isTouch } from './device.js';
 
 const $ = (id) => document.getElementById(id);
 const hex = (n) => `#${n.toString(16).padStart(6, '0')}`;
@@ -51,7 +52,7 @@ export class Hud {
     $('susp').classList.toggle('hot', susp > 70);
     const waiting = phase === 'alley';
     this.text('susp-face', waiting ? venue : susp >= 100 ? 'RACCOONS!' : susp > 70 ? 'They KNOW' : susp > 40 ? 'Suspicious…' : susp > 12 ? 'Hmm?' : 'Totally normal');
-    this.text('why', waiting ? 'B for the black market' : why ? `They noticed: ${why}` : '');
+    this.text('why', waiting ? (isTouch ? 'Tap Shop for the black market' : 'B for the black market') : why ? `They noticed: ${why}` : '');
     this.text('room', room);
     const key = tasks.map((t) => t.join()).join('|');
     if (this.cache.get('tasks') !== key) {
@@ -65,7 +66,7 @@ export class Hud {
       );
     }
     $('mic-fill').style.height = `${Math.round(mic * 100)}%`;
-    this.text('mic-label', noMic ? 'no mic' : muted ? 'muted (M)' : mic > 0.75 ? 'SCREAMING' : mic > 0.22 ? 'talking' : mic > 0.04 ? 'whisper' : 'quiet');
+    this.text('mic-label', noMic ? 'no mic' : muted ? (isTouch ? 'muted' : 'muted (M)') : mic > 0.75 ? 'SCREAMING' : mic > 0.22 ? 'talking' : mic > 0.04 ? 'whisper' : 'quiet');
   }
 
   role(roles, crew, players) {
@@ -100,7 +101,8 @@ export class Hud {
   }
 
   balance(lean, visible) {
-    $('balance').hidden = !visible;
+    // SVG has no `.hidden` property: the attribute has to be toggled.
+    $('balance').toggleAttribute('hidden', !visible);
     if (!visible) return;
     const k = 42 / CFG.guy.fallAt;
     const dot = $('balance-dot');

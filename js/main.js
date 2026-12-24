@@ -8,6 +8,8 @@ import { hostRoom, joinRoom, soloRoom, enterPublic, probePublic, cleanCode, ever
 import { CFG } from './config.js';
 import { VENUES } from './venues/index.js';
 import { cleanCampaign, newCampaign } from './progress.js';
+import { isTouch } from './device.js';
+import { TouchControls } from './touch.js';
 
 const $ = (id) => document.getElementById(id);
 const make = (tag, className, text) => {
@@ -32,7 +34,11 @@ const store = {
 };
 
 const NAMES = ['Bandit', 'Trashley', 'Sir Rummage', 'Noodle', 'Waffles', 'Dumpster Dan', 'Pickles', 'Meatball'];
-const settings = { sensitivity: 1, volume: 0.8, music: 0.5, cam: true, ...store.get('settings', {}) };
+// The security camera draws the scene twice, so phones start without it.
+const settings = { sensitivity: 1, volume: 0.8, music: 0.5, cam: !isTouch, ...store.get('settings', {}) };
+if (isTouch) document.body.classList.add('touch');
+const iPhone = /iPhone|iPad|iPod/.test(navigator.userAgent);
+$('ios-tip').hidden = !(iPhone && !navigator.standalone);
 
 // Lets a public-room host keep someone out after removing them.
 let token = store.get('token', '');
@@ -139,6 +145,8 @@ async function play(kind, slot = 0) {
     return;
   }
   busy = true;
+  // Has to happen while the tap still counts as a gesture.
+  if (isTouch) goFullscreen();
   store.set('name', name);
   tell('Allow the microphone when asked (or block it to play without)…');
   let audio;
@@ -170,7 +178,8 @@ async function start({ session, audio, voice, name }) {
   const canvas = $('view');
   const hud = new Hud();
   const input = new Input(canvas);
-  const client = new Client({ session, audio, voice, hud, input, settings, canvas });
+  const touch = isTouch ? new TouchControls($('touch'), input) : null;
+  const client = new Client({ session, audio, voice, hud, input, settings, canvas, touch });
   voice.attach(session.peer); // before any message can ask us to call someone
   session.on('message', (msg) => client.onMessage(msg));
 
@@ -208,12 +217,18 @@ async function start({ session, audio, voice, name }) {
     if (session.isHost) history.replaceState(null, '', `#${tag}`);
   }
   if (session.slot) {
-    hud.toast(`Public room: strangers can hear you. M mutes you, Esc to mute ${session.isHost ? 'or remove ' : ''}others.`, 'bad');
-    if (voice.muted) hud.toast('Your mic is muted. Press M to talk.');
+    const others = session.isHost ? 'mute or remove others' : 'mute others';
+    hud.toast(`Public room: strangers can hear you. ${isTouch ? `The Mic button mutes you; Menu to ${others}.` : `M mutes you, Esc to ${others}.`}`, 'bad');
+    if (voice.muted) hud.toast(`Your mic is muted. ${isTouch ? 'Tap Mic off' : 'Press M'} to talk.`);
   }
 
-  wireMenus({ audio, voice, input, hud, session, canvas, client });
+  wireMenus({ audio, voice, input, hud, session, canvas, client, touch });
   addEventListener('pagehide', () => session.close());
+  document.body.classList.add('ingame');
+  keepAwake();
+  if (isTouch && session.isHost && session.peer) {
+    hud.toast('You are hosting: keep this screen on. If you switch apps, the party freezes.');
+  }
   input.lock();
 
   let last = performance.now();
@@ -271,7 +286,7 @@ async function runHost(session, name) {
   return game;
 }
 
-function wireMenus({ audio, voice, input, hud, session, canvas, client }) {
+function wireMenus({ audio, voice, input, hud, session, canvas, client, touch }) {
   const apply = () => {
     audio.master.gain.value = settings.volume;
     audio.music.gain.value = settings.music * 0.32;
@@ -321,6 +336,7 @@ function wireMenus({ audio, voice, input, hud, session, canvas, client }) {
 
   const chat = $('chat');
   const openChat = (on) => {
+    if (on) touch?.update(null);
     $('chatform').hidden = !on;
     input.releaseAll();
     input.enabled = !on;
@@ -353,7 +369,16 @@ function wireMenus({ audio, voice, input, hud, session, canvas, client }) {
       $('rolecard').classList.toggle('collapsed');
     }
   });
-  addEventListener('mousedown', () => audio.resume());
+  // Phones only start (or resume) sound from a touch.
+  for (const type of ['mousedown', 'pointerdown', 'touchend']) addEventListener(type, () => audio.resume());
+  if (touch) {
+    touch.actions = {
+      menu: () => { touch.update(null); pause(true); },
+      mic: () => voice.setMuted(!voice.muted),
+      chat: () => openChat(true),
+      shop: () => { if (client.snap?.ph === 'alley') client.openShop(null); },
+    };
+  }
   // Losing pointer lock (the browser eats that Esc) opens the pause menu.
   document.addEventListener('pointerlockchange', () => {
     if (!document.pointerLockElement && $('results').hidden && $('chatform').hidden && $('pause').hidden) {
@@ -364,6 +389,22 @@ function wireMenus({ audio, voice, input, hud, session, canvas, client }) {
       input.enabled = false;
     }
   });
+}
+
+// Fill the screen and lie it on its side, where the browser allows it (iPhones
+// only do this for pages added to the Home Screen).
+function goFullscreen() {
+  if (document.fullscreenElement) return;
+  document.documentElement.requestFullscreen?.({ navigationUI: 'hide' })
+    ?.then(() => screen.orientation?.lock?.('landscape'))
+    ?.catch(() => {});
+}
+
+// A phone that dozes off takes the party with it.
+function keepAwake() {
+  const ask = () => navigator.wakeLock?.request('screen').catch(() => {});
+  ask();
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) ask(); });
 }
 
 // `slot` set means there's a public room to jump back into.
