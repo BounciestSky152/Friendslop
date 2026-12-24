@@ -1,0 +1,24 @@
+{
+  "name": "totally-one-guy",
+  "version": "1.0.0",
+  "description": "Four raccoons, one trenchcoat, zero suspicion. A co-op friendslop party heist.",
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "private": true,
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "start": "node server.js",
+    "vendor": "node scripts/vendor.js",
+    "test": "node --test tests/unit/*.test.js",
+    "test:e2e": "node tests/e2e/playtest.js"
+  },
+  "dependencies": {
+    "express": "^5.3.0",
+    "peer": "^1.0.2"
+  },
+  "devDependencies": {
+    "@dimforge/rapier3d-compat": "^0.21.0",
+    "peerjs": "^1.5.5",
+    "three": "^0.188.0"
+  }
+}

@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TOTALLY ONE GUY</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🦝</text></svg>">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <canvas id="view" tabindex="0"></canvas>
+
+  <div id="hud" hidden>
+    <div id="mask"></div>
+    <div id="pins"></div>
+    <div id="pip" hidden><span>● SECURITY CAM · V</span></div>
+
+    <div id="topleft" class="panel">
+      <div class="row"><b id="night"></b><span id="room"></span></div>
+      <div id="haul"></div>
+      <div class="meter"><i id="haul-fill"></i></div>
+      <ul id="tasks"></ul>
+    </div>
+
+    <div id="topcenter">
+      <div id="clock"></div>
+      <div id="susp" class="panel">
+        <span id="susp-face"></span>
+        <div class="meter"><i id="susp-fill"></i></div>
+        <small id="why"></small>
+      </div>
+      <div id="prompt" hidden></div>
+    </div>
+
+    <button id="invite" class="panel" hidden>Party <b id="invite-code"></b><small>click to copy invite</small></button>
+
+    <div id="warnings"></div>
+    <div id="crosshair" hidden></div>
+    <div id="target"></div>
+    <div id="rolecard" class="panel"></div>
+
+    <svg id="balance" viewBox="0 0 100 100" hidden>
+      <circle cx="50" cy="50" r="42" class="ring"></circle>
+      <circle cx="50" cy="50" r="22" class="safe"></circle>
+      <circle id="balance-dot" cx="50" cy="50" r="9"></circle>
+      <text x="50" y="99">BALANCE</text>
+    </svg>
+
+    <div id="mic"><div class="meter"><i id="mic-fill"></i></div><small id="mic-label"></small></div>
+    <div id="toasts"></div>
+    <div id="chatlog"></div>
+    <form id="chatform" hidden><input id="chat" maxlength="80" placeholder="Say something normal…" autocomplete="off"></form>
+    <div id="banner" hidden></div>
+    <div id="click-hint" hidden>click to take control</div>
+  </div>
+
+  <div id="results" class="screen" hidden></div>
+
+  <div id="pause" class="screen" hidden>
+    <div class="card">
+      <h2>Paused (the party isn’t)</h2>
+      <label>Mouse sensitivity <input id="sensitivity" type="range" min="0.3" max="2.5" step="0.1"></label>
+      <label>Volume <input id="volume" type="range" min="0" max="1" step="0.05"></label>
+      <label>Music <input id="music" type="range" min="0" max="1" step="0.05"></label>
+      <p class="dim">M mute mic · V security cam · Tab role card · Enter chat</p>
+      <button id="resume">Back to being a man</button>
+      <button id="quit" class="ghost">Leave party</button>
+    </div>
+  </div>
+
+  <div id="gameover" class="screen" hidden>
+    <div class="card">
+      <h2>Party’s over</h2>
+      <p id="gameover-text"></p>
+      <button id="gameover-back">Back to the menu</button>
+    </div>
+  </div>
+
+  <div id="menu" class="screen">
+    <div class="card">
+      <h1>TOTALLY<br>ONE GUY</h1>
+      <p class="tag">Up to four raccoons. One trench coat. Zero suspicion.</p>
+      <label>Raccoon name <input id="name" maxlength="16" autocomplete="off"></label>
+      <button id="host" class="primary">Start a party</button>
+      <div class="join">
+        <input id="code" maxlength="5" placeholder="CODE" autocomplete="off">
+        <button id="join">Join friends</button>
+      </div>
+      <button id="solo" class="ghost">Practice alone (works offline)</button>
+      <p id="menu-error"></p>
+      <ol class="how">
+        <li><b>Get in the coat.</b> The order you climb in decides who is the legs, the arms and the head.</li>
+        <li><b>Act natural.</b> Don’t wobble, don’t flail, and knees must not talk.</li>
+        <li><b>Rob the party.</b> Pocket loot, feed the head, walk out.</li>
+      </ol>
+      <p class="dim">Headphones and a mic recommended: your voice is the guy’s voice.</p>
+    </div>
+  </div>
+
+  <script src="vendor/peerjs.min.js"></script>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
