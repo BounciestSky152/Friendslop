@@ -188,8 +188,10 @@ function wallTexture(kind, color) {
       for (let x = 0; x <= 256; x += 64) for (let y = 0; y <= 256; y += 64) g.fillRect(x - 3, y - 3, 6, 6);
     } else if (kind === 'panels') {
       for (let x = 0; x < 256; x += 64) {
-        g.fillStyle = tone(0.86);
-        g.fillRect(x, 0, 3, 256);
+        g.fillStyle = tone(0.9);
+        g.fillRect(x + 32, 0, 32, 256);
+        g.fillStyle = tone(0.68);
+        g.fillRect(x, 0, 4, 256);
         g.fillStyle = '#ffffff';
         g.fillRect(x + 3, 0, 2, 256);
         g.fillStyle = tone(0.72);
@@ -1167,9 +1169,9 @@ export function buildScene(level) {
     halo.position.set(cx, WALL_H - 0.55, cz);
     glows.add(halo);
   }
-  const lights = [new THREE.HemisphereLight(0xfff0dc, 0x4b3670, 1.2)];
+  const lights = [new THREE.HemisphereLight(0xfff0dc, 0x3f2668, 0.92)];
   for (const [x, y, z, color, power] of theme.lamps) {
-    const l = new THREE.PointLight(color, power * 1.05, 13, 1.5);
+    const l = new THREE.PointLight(color, power * 1.55, 12, 1.55);
     l.position.set(x, y, z);
     lights.push(l);
   }

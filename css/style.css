@@ -356,3 +356,5 @@ body.touch #susp #eye { width: 24px; height: 18px; margin-right: 4px; }
 
 details.how-box summary { cursor: pointer; text-align: center; font-weight: 700; font-size: 15px; color: #8a2f6a; }
 details.how-box .how { margin-top: 8px; }
+
+#hud::before { content: ""; position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 46%, transparent 52%, rgb(24 6 46 / 52%) 100%); }
