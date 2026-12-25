@@ -1,4 +1,7 @@
-// On-screen controls. They press the same "keys" the keyboard does, so the game
+// On-screen controls.
+import { ICONS } from './icons.js';
+
+// They press the same "keys" the keyboard does, so the game
 // underneath does not know the difference:
 //   left thumb   a floating stick (walk, or lean); push it to the rim to run
 //   anywhere     drag to look and aim
@@ -6,6 +9,19 @@
 const LOOK = 2.4; // one finger-pixel is worth this many mouse-pixels
 const STICK = 58; // stick travel in CSS pixels
 const DEAD = 0.34;
+
+// Icon on top, words underneath. Only our own fixed icon markup goes in as HTML.
+function dress(b, def, on) {
+  const label = on && def.onLabel ? def.onLabel : def.label;
+  const icon = def.icon || '';
+  const key = `${icon}|${label}`;
+  if (b.dataset.look === key) return;
+  b.dataset.look = key;
+  b.innerHTML = ICONS[icon] || '';
+  const words = document.createElement('span');
+  words.textContent = label;
+  b.append(words);
+}
 
 const el = (tag, className, text) => {
   const e = document.createElement(tag);
@@ -130,7 +146,7 @@ export class TouchControls {
         const b = buttons[i];
         b.def = def;
         const on = this.toggled.has(def.id);
-        b.textContent = on && def.onLabel ? def.onLabel : def.label;
+        dress(b, def, on);
         b.classList.toggle('on', on || !!def.lit);
         b.classList.toggle('big', !!def.big);
       });
@@ -180,7 +196,7 @@ export class TouchControls {
         this.input.press(def.code);
       }
       const on = this.toggled.has(def.id);
-      b.textContent = on && def.onLabel ? def.onLabel : def.label;
+      dress(b, def, on);
       b.classList.toggle('on', on);
       this.signature = ''; // other buttons may depend on this
     } else {

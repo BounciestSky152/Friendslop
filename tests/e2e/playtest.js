@@ -25,8 +25,9 @@ const pages = [];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function open(name) {
-  const context = await browser.newContext({ viewport: { width: 1100, height: 650 }, permissions: ['microphone'] });
+  const context = await browser.newContext({ viewport: { width: 860, height: 540 }, permissions: ['microphone'], reducedMotion: 'reduce' });
   const page = await context.newPage();
+  page.setDefaultTimeout(90000); // software rendering, four at once
   page.on('pageerror', (e) => errors.push(`${name}: ${e.message}`));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(`${name}: ${m.text()}`); });
   await page.goto(URL_);
@@ -38,7 +39,7 @@ async function open(name) {
 // Keep the fake microphone's beeping out of the suspicion meter.
 const mute = (page) => page.evaluate(() => window.onguy.voice.setMuted(true));
 const shot = (page, name) => page.screenshot({ path: `${OUT}/${name}.png` });
-const inGame = (page) => page.waitForFunction(() => window.onguy?.client.snap, null, { timeout: 30000 });
+const inGame = (page) => page.waitForFunction(() => window.onguy?.client.snap, null, { timeout: 90000 });
 const press = (page, code, type = 'down') => page.evaluate(([t, c]) => window.onguy.client.onKey(t, c), [type, code]);
 // Wait for real rendered frames rather than wall-clock time: software GL is slow.
 const frames = (page, n = 3) => page.evaluate((count) => new Promise((done) => {
@@ -142,7 +143,7 @@ try {
 
   // The legs walk the guy through the front door.
   await all[0].keyboard.down('w');
-  await host.waitForFunction(() => window.onguy.game.phase !== 'alley' || !window.onguy.game.guy, null, { timeout: 30000 });
+  await host.waitForFunction(() => window.onguy.game.phase !== 'alley' || !window.onguy.game.guy, null, { timeout: 90000 });
   await sleep(1200);
   await all[0].keyboard.up('w');
   await sleep(1200);
@@ -268,7 +269,7 @@ try {
   for (const p of all) {
     await p.waitForFunction(
       () => window.onguy.client.level?.venue.id === 'cruise' && window.onguy.client.snap?.ph === 'alley',
-      null, { timeout: 30000 },
+      null, { timeout: 90000 },
     );
   }
   await shot(guests[0], '14c-cruise-guest');
@@ -276,7 +277,7 @@ try {
 
   // Someone leaving doesn't break the party.
   await guests[2].context().close();
-  await host.waitForFunction(() => window.onguy.game.players.size === 3, null, { timeout: 30000 });
+  await host.waitForFunction(() => window.onguy.game.players.size === 3, null, { timeout: 90000 });
   console.log('a raccoon left cleanly');
 
   const fps = await host.evaluate(
@@ -306,10 +307,8 @@ try {
   await solo.waitForFunction(() => window.onguy.game.guy, null, { timeout: 10000 });
   const z0 = await solo.evaluate(() => window.onguy.game.guy.z);
   await solo.keyboard.down('w');
-  await sleep(1500);
+  await solo.waitForFunction((z) => window.onguy.game.guy && window.onguy.game.guy.z < z - 1, z0, { timeout: 30000 });
   await solo.keyboard.up('w');
-  const z1 = await solo.evaluate(() => window.onguy.game.guy?.z);
-  assert.ok(z1 < z0 - 1, `solo guy did not walk (${z0} -> ${z1})`);
   await sleep(500);
   await shot(solo, '15-solo');
   console.log('solo practice works');

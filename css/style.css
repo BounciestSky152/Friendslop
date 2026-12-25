@@ -1,10 +1,15 @@
+@font-face { font-family: Fredoka; font-weight: 500; font-display: swap; src: url("../vendor/fonts/fredoka-500.woff2") format("woff2"); }
+@font-face { font-family: Fredoka; font-weight: 600; font-display: swap; src: url("../vendor/fonts/fredoka-600.woff2") format("woff2"); }
+@font-face { font-family: Fredoka; font-weight: 700 900; font-display: swap; src: url("../vendor/fonts/fredoka-700.woff2") format("woff2"); }
+
 :root {
   --ink: #2a1630;
   --paper: #fff4dc;
   --gold: #ffc62e;
   --pink: #ff4d6d;
   --green: #7be04a;
-  font-family: ui-rounded, "Arial Rounded MT Bold", "Trebuchet MS", system-ui, sans-serif;
+  font-family: Fredoka, ui-rounded, "Arial Rounded MT Bold", "Trebuchet MS", system-ui, sans-serif;
+  font-weight: 500;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -267,3 +272,87 @@ body.touch .handmark { font-size: 34px; }
   body.touch.ingame #rotate { display: flex; position: fixed; inset: 0; z-index: 4; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 30px; text-align: center; background: rgb(20 14 40 / 94%); }
   body.touch.ingame #rotate b { font-size: 26px; color: var(--gold); }
 }
+
+/* ------------------------------------------------------------ the polish */
+.panel {
+  background: linear-gradient(180deg, rgb(66 34 80 / 88%), rgb(30 14 40 / 88%));
+  border: 2px solid rgb(255 236 200 / 34%);
+  box-shadow: 0 6px 18px rgb(10 0 24 / 35%), inset 0 1px 0 rgb(255 255 255 / 16%);
+  border-radius: 18px;
+}
+.meter { background: rgb(8 2 16 / 55%); box-shadow: inset 0 1px 3px rgb(0 0 0 / 60%); }
+.meter i { position: relative; border-radius: 9px; }
+.meter i::after { content: ""; position: absolute; inset: 1px 3px 55% 3px; border-radius: 9px; background: rgb(255 255 255 / 45%); }
+#haul { letter-spacing: .01em; text-shadow: 0 3px 0 rgb(90 40 0 / 70%); }
+#clock { text-shadow: 0 3px 0 rgb(20 0 40 / 70%); }
+
+#susp { position: relative; }
+#susp #susp-face { display: inline-block; vertical-align: middle; }
+#eye { width: 34px; height: 25px; vertical-align: middle; margin-right: 7px; }
+#eye-shape { fill: #fff6e2; stroke: #1b1024; stroke-width: 2.5; stroke-linejoin: round; }
+#eye-iris { fill: #5a8cff; }
+#eye-pupil { fill: #1b1024; }
+#susp.hot #eye-iris { fill: #ff3b5c; }
+
+#rolecard b { text-shadow: 0 2px 0 rgb(80 30 0 / 70%); }
+#invite { border-color: rgb(255 198 46 / 55%); }
+#crosshair { width: 10px; height: 10px; margin: -5px; background: rgb(255 255 255 / 92%); box-shadow: 0 0 0 2.5px rgb(27 16 36 / 75%), 0 0 10px rgb(255 255 255 / 60%); }
+#banner b { color: #ffe27a; -webkit-text-stroke: 7px #2a1630; paint-order: stroke fill; text-shadow: 0 7px 0 rgb(42 22 48 / 85%); letter-spacing: .01em; }
+#banner span { display: inline-block; margin-top: 8px; background: rgb(42 22 48 / 82%); padding: 4px 16px; border-radius: 20px; }
+#banner span:empty { display: none; }
+.bubble { box-shadow: 0 5px 0 rgb(27 16 36 / 35%); }
+#pins .tag { background: rgb(27 16 36 / 55%); padding: 1px 8px; border-radius: 10px; }
+.float { -webkit-text-stroke: 4px #1f3a12; paint-order: stroke fill; }
+#toasts div { box-shadow: 0 4px 12px rgb(10 0 24 / 30%); }
+#balance { filter: drop-shadow(0 4px 8px rgb(10 0 24 / 45%)); }
+
+.screen { background: radial-gradient(circle at 50% 30%, rgb(78 38 92 / 86%), rgb(16 10 34 / 96%)); }
+#menu, #browser { background: radial-gradient(ellipse at 30% 55%, rgb(40 16 60 / 0%) 20%, rgb(16 10 34 / 72%) 100%); }
+#attract { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 1; }
+@media (min-width: 701px) and (orientation: landscape) {
+  #menu .card, #browser .card { margin: auto 3vw auto auto; width: min(460px, 58vw); }
+}
+.card {
+  position: relative;
+  background: linear-gradient(180deg, #fffaf0, #ffeccb);
+  border-width: 4px;
+  box-shadow: 0 0 0 4px #ffc62e, 0 0 0 8px #2a1630, 0 18px 40px rgb(8 0 20 / 55%);
+}
+h1 {
+  font-size: 54px;
+  color: #ffc62e;
+  -webkit-text-stroke: 10px #2a1630;
+  paint-order: stroke fill;
+  text-shadow: 0 7px 0 #ff4d6d, 0 12px 0 #2a1630;
+  margin-bottom: 8px;
+  letter-spacing: .005em;
+}
+h2 { color: #4a1f5c; }
+button { background: linear-gradient(180deg, #ffffff, #f1e7d6); transition: transform .06s, filter .1s; }
+button:hover:not(:disabled) { filter: brightness(1.06); }
+button.primary, #next, #resume, button.on { background: linear-gradient(180deg, #ffd95c, #ffb51f); }
+button.ghost { background: transparent; }
+button.link { background: none; }
+input, select { background: #fffdf8; }
+.ware, .room, .mate { background: rgb(255 255 255 / 55%); }
+.caution { box-shadow: inset 0 1px 0 #fff; }
+
+button.key { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; background: linear-gradient(180deg, rgb(90 48 108 / 82%), rgb(34 16 46 / 82%)); border-color: rgb(255 236 200 / 70%); box-shadow: 0 5px 12px rgb(10 0 24 / 40%), inset 0 1px 0 rgb(255 255 255 / 25%); }
+button.key svg { width: 26px; height: 26px; }
+button.key span { display: block; font-size: 11px; font-weight: 700; line-height: 1.05; }
+button.key.big svg { width: 34px; height: 34px; }
+button.key.big span { font-size: 13px; }
+button.key.on { background: linear-gradient(180deg, #ffd95c, #ffb51f); color: var(--ink); }
+button.key:active { filter: brightness(1.25); }
+.toolbar button.key { flex-direction: row; gap: 4px; }
+.toolbar button.key svg { width: 15px; height: 15px; }
+.toolbar button.key span { font-size: 11px; }
+body.touch #susp #eye { width: 24px; height: 18px; margin-right: 4px; }
+
+@media (max-height: 520px) {
+  h1 { font-size: 34px; -webkit-text-stroke-width: 6px; text-shadow: 0 4px 0 #ff4d6d, 0 7px 0 #2a1630; }
+  .card { box-shadow: 0 0 0 3px #ffc62e, 0 0 0 6px #2a1630; }
+}
+
+details.how-box summary { cursor: pointer; text-align: center; font-weight: 700; font-size: 15px; color: #8a2f6a; }
+details.how-box .how { margin-top: 8px; }

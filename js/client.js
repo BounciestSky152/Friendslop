@@ -5,10 +5,12 @@ import { ITEMS } from './items.js';
 import { buildLevel, roomAt, CRATE } from './level.js';
 import { GADGETS, COATS, modifiers } from './progress.js';
 import { Shop } from './shop.js';
-import { segmentHit } from './geo.js';
+import { segmentHit, groundHeight } from './geo.js';
+import { Effects, symbol } from './fx.js';
+import { setOutlines } from './look.js';
 import { clamp, damp, lerp, lerpAngle, angleDiff, lookDir } from './util.js';
 import { buildScene, updateStations } from './scene.js';
-import { makeGuy, makeRaccoon, makeCoatPile, makeNpc, makeItem, makeGadget, poseGuy, box, mat } from './models.js';
+import { makeGuy, makeRaccoon, makeCoatPile, makeNpc, makeItem, makeGadget, poseGuy } from './models.js';
 import {
   createBody, torsoPoint, shoulder, mouth, eyes, forward, rightOf, toLocal, leanAmount,
 } from './sim/body.js';
@@ -34,6 +36,9 @@ export class Client {
     this.sharpness = Math.min(devicePixelRatio, isTouch ? 1.25 : 1.5);
     this.renderer.setPixelRatio(this.sharpness);
     this.slow = 0;
+    this.renderer.toneMapping = THREE.NeutralToneMapping;
+    this.renderer.toneMappingExposure = 1.05;
+    this.outlines = settings.graphics !== 'fast';
     this.camera = new THREE.PerspectiveCamera(75, 1, 0.04, 90);
     this.spyCamera = new THREE.PerspectiveCamera(58, 1.6, 0.1, 60);
     this.players = new Map(); // id -> {name, color}
@@ -55,7 +60,6 @@ export class Client {
     this.shake = 0;
     this.sendTimer = 0;
     this.time = 0;
-    this.particles = [];
     this.holding = new Set();
     this.resultsShown = false;
     this.gadget = 'banana';
@@ -99,6 +103,8 @@ export class Client {
     const built = buildScene(this.level);
     this.scene = built.scene;
     this.tiles = built.tiles;
+    this.animate = built.animate;
+    this.fx = new Effects(this.scene);
     this.lights = built.lights;
     this.parts = built.parts;
     this.gadgets = new Map();
@@ -119,10 +125,14 @@ export class Client {
     this.body = null;
     this.snap = null;
     this.raccoons = new Map();
-    this.particles = [];
     this.lastRoles = '';
     this.handMarker = null;
     this.guySay = null;
+  }
+
+  applyGraphics() {
+    this.outlines = this.settings.graphics !== 'fast';
+    if (this.scene) setOutlines(this.scene, this.outlines);
   }
 
   // (Re)build the guy in whatever the crew is wearing tonight.
@@ -137,6 +147,7 @@ export class Client {
     this.guyMesh.visible = false;
     this.coatMesh = makeCoatPile(style.coat);
     this.scene.add(this.guyMesh, this.coatMesh);
+    if (!this.outlines) setOutlines(this.scene, false);
   }
 
   openShop(result) {
@@ -161,6 +172,7 @@ export class Client {
     const mesh = makeItem(type);
     mesh.position.set(...p);
     mesh.quaternion.set(...q);
+    if (!this.outlines) setOutlines(mesh, false);
     this.scene.add(mesh);
     this.items.set(id, { id, type, mesh, pos: new THREE.Vector3(...p), quat: new THREE.Quaternion(...q) });
   }
@@ -170,6 +182,7 @@ export class Client {
     if (!r) {
       const color = this.players.get(id).color;
       const mesh = makeRaccoon(color);
+      if (!this.outlines) setOutlines(mesh, false);
       this.scene.add(mesh);
       r = { id, mesh, x: 0, y: 0, z: 0, yaw: 0, moving: 0, mic: 0, fresh: true };
       this.raccoons.set(id, r);
@@ -229,9 +242,10 @@ export class Client {
       it.pos.set(x, y, z);
       it.quat.set(qx, qy, qz, qw);
     }
-    s.n.forEach(([x, z, yaw, state], i) => {
+    s.n.forEach(([x, z, yaw, state, noticing], i) => {
       const n = this.npcs[i];
       if (!n) return;
+      if (noticing) n.noticed = 0.7;
       if (first) Object.assign(n, { x, z, yaw });
       n.to = { x, z, yaw };
       n.state = state;
@@ -246,6 +260,13 @@ export class Client {
       Object.assign(r, { movingTo: moving, mic, caught: !!caught, mouthItem, stun: !!stun });
       if (r.fresh) { Object.assign(r, { x, y, z, yaw }); r.fresh = false; }
     }
+  }
+
+  // Where the man (or his coat) is, for things that happen to him.
+  guySpot() {
+    if (this.body) return { x: this.body.x, y: 1, z: this.body.z };
+    const cp = this.snap?.cp || [0, 0];
+    return { x: cp[0], y: 0.4, z: cp[1] };
   }
 
   syncGadgets(list) {
@@ -310,6 +331,7 @@ export class Client {
       case 'pocket':
         play('pocket');
         this.float(`+$${m.value}`, at);
+        this.fx.burst(at, [0xffd23f, 0xfff2a8], 14, 1.4, { size: 0.035, life: 0.6 });
         break;
       case 'chomp':
         play('chomp');
@@ -328,6 +350,8 @@ export class Client {
         const where = { x: m.x, y: 0.5, z: m.z };
         play('fall', where);
         this.burst(where, 0xd8cdb8, 16, 2.5);
+        this.fx.dust({ x: m.x, y: 0, z: m.z }, 0.2, 16);
+        this.fx.pop('dizzy', { x: m.x, y: 1.3, z: m.z }, 0.7, { life: 1.3, vy: 0.35 });
         this.shake = 0.5;
         this.hud.banner('THE GUY FELL APART', `Scramble! ${isTouch ? 'Get' : 'E'} near the coat ${isTouch ? 'and tap Climb in' : 'to climb back in'} (order matters)`);
         break;
@@ -336,8 +360,16 @@ export class Client {
         play('stand', { x: m.x, y: 1.5, z: m.z });
         break;
       case 'climb': play('climb'); break;
-      case 'bonk': play('bonk'); this.shake = 0.25; break;
-      case 'land': play('thud', at, 0.5); this.shake = 0.12; break;
+      case 'bonk':
+        play('bonk');
+        this.shake = 0.25;
+        this.fx.pop('dizzy', { x: m.x, y: 2.2, z: m.z }, 0.45);
+        break;
+      case 'land':
+        play('thud', at, 0.5);
+        this.shake = 0.12;
+        this.fx.dust({ x: m.x, y: 0, z: m.z }, 0.12, 9);
+        break;
       case 'tail': play('boing', this.body ? { x: this.body.x, y: 0.5, z: this.body.z } : null); break;
       case 'clench': play('clench'); break;
       case 'swipe': {
@@ -363,6 +395,7 @@ export class Client {
         break;
       case 'task':
         play('task', null);
+        this.fx.confetti(this.guySpot(), 70);
         this.hud.toast(`✔ ${m.text}  +$${m.value}`, 'good');
         break;
       case 'caught':
@@ -378,6 +411,7 @@ export class Client {
         this.resultsShown = true;
         this.campaign = m.campaign;
         play(m.met ? 'win' : 'lose', null);
+        if (m.met) for (let i = 0; i < 4; i++) this.fx.confetti({ x: -3 + i * 2, y: 1, z: -3 }, 60);
         this.openShop(m);
         break;
       case 'campaign':
@@ -411,10 +445,15 @@ export class Client {
         play(m.type === 'mouse' ? 'squeak' : m.type === 'stink' ? 'stink' : 'boing', { x: m.x, y: 0.3, z: m.z });
         this.hud.toast(`${m.name} used ${GADGETS[m.type].name}`);
         break;
-      case 'slip': play('slip', { x: m.x, y: 0.3, z: m.z }); break;
+      case 'slip':
+        play('slip', { x: m.x, y: 0.3, z: m.z });
+        this.fx.dust({ x: m.x, y: 0, z: m.z }, 0.13, 8);
+        this.fx.burst({ x: m.x, y: 0.4, z: m.z }, 0xffe135, 10, 2);
+        break;
       case 'note': this.audio.note(m.note, { x: m.x, y: 1, z: m.z }); break;
       case 'applause':
         play('applause', { x: m.x, y: 1.5, z: m.z });
+        this.fx.confetti({ x: m.x, y: 1, z: m.z }, 50);
         this.hud.toast('A standing ovation! +$25', 'good');
         break;
       case 'spin': play('spin', { x: m.x, y: 1.3, z: m.z }); break;
@@ -423,6 +462,7 @@ export class Client {
         if (m.win) {
           play(m.win >= 300 ? 'jackpot' : 'task', where);
           this.float(`+$${m.win}`, where);
+          this.fx.burst(where, [0xffd23f, 0xfff2a8], m.win >= 300 ? 120 : 30, 2.2, { size: 0.06, life: 1.1, up: 1.6 });
           if (m.win >= 300) this.hud.banner('JACKPOT!', 'Everyone is looking. Act like this happens to you a lot.');
         } else play('click', where);
         break;
@@ -522,8 +562,13 @@ export class Client {
   // Slower machines trade sharpness for frame rate.
   pace(dt) {
     this.slow = dt > 0.028 ? this.slow + dt : Math.max(0, this.slow - dt * 2);
-    if (this.slow < 3 || this.sharpness <= 0.6) return;
+    if (!this.scene || this.slow < 3 || this.sharpness <= 0.6) return;
     this.slow = 0;
+    if (this.sharpness <= 1 && this.outlines) {
+      this.outlines = false;
+      setOutlines(this.scene, false);
+      return;
+    }
     this.sharpness = Math.max(0.6, this.sharpness - 0.25);
     this.renderer.setPixelRatio(this.sharpness);
     this.resize();
@@ -572,8 +617,8 @@ export class Client {
     this.updateAim(roles);
     this.sendInput(dt, inCoat, mic);
     this.updateVoices(s);
-    this.updateParticles(dt);
     this.updateVenue(dt, s);
+    this.juice(dt, s);
     this.updateHud(dt, s, roles, mic);
     this.render(s);
     this.hud.updatePins(dt, this.camera);
@@ -598,6 +643,8 @@ export class Client {
     const dark = s.ev?.[0] === 'blackout';
     for (const l of this.lights) l.intensity = lerp(l.intensity, l.userData.power * (dark ? 0.09 : 1), damp(8, dt));
     this.tilt = lerp(this.tilt, s.st.tilt || 0, damp(8, dt));
+    this.parts.glows.visible = !dark;
+    this.animate(this.time);
   }
 
   controls(s, roles) {
@@ -605,9 +652,9 @@ export class Client {
     const left = [];
     const right = [];
     const top = [
-      { id: 'menu', label: 'Menu', action: 'menu' },
-      { id: 'mic', label: this.voice.muted ? 'Mic off' : 'Mic on', action: 'mic', lit: !this.voice.muted },
-      { id: 'chat', label: 'Chat', action: 'chat' },
+      { id: 'menu', label: 'Menu', action: 'menu', icon: 'menu' },
+      { id: 'mic', label: this.voice.muted ? 'Mic off' : 'Mic on', action: 'mic', lit: !this.voice.muted, icon: this.voice.muted ? 'micOff' : 'mic' },
+      { id: 'chat', label: 'Chat', action: 'chat', icon: 'chat' },
     ];
     const tap = (id, label, code, extra) => ({ id, label, code, type: 'tap', ...extra });
     const hold = (id, label, code) => ({ id, label, code, type: 'hold' });
@@ -650,7 +697,7 @@ export class Client {
         right.push(tap('reply', photo ? 'Cheese!' : 'Reply', `Digit${1 + Math.floor(this.time / 3) % 4}`));
       }
       if (legs) right.push(tap('hop', 'Hop', 'Space'), tap('clench', 'Clench', 'KeyC'));
-      if (legs && head) left.push(hold('leanL', 'Lean ◀', 'KeyQ'), hold('leanR', 'Lean ▶', 'KeyR'));
+      if (legs && head) left.push(hold('leanL', 'Lean', 'KeyQ'), hold('leanR', 'Lean', 'KeyR'));
       top.push(tap('cam', 'Cam', 'KeyV'), tap('bail', 'Hop out', 'KeyG'));
     }
 
@@ -660,6 +707,12 @@ export class Client {
       if (owned.length > 1) top.push(tap('swap', 'Swap', 'KeyX'));
     }
     if (s.ph === 'alley') top.push({ id: 'shop', label: 'Shop', action: 'shop' });
+    const icons = {
+      jump: 'jump', swat: 'swat', drag: 'drag', stand: 'stand', bail: 'exit', cam: 'cam', swap: 'swap', shop: 'shop',
+      grab: 'grab', grabL: 'grab', grabR: 'grab', pocket: 'pocket', feed: 'feed', bite: 'bite', reply: 'reply',
+      hop: 'hop', clench: 'clench', leanL: 'leanL', leanR: 'leanR', gadget: 'gadget', use: 'paw',
+    };
+    for (const button of [...left, ...right, ...top]) button.icon ||= icons[button.id];
     return { stick, left, right, top };
   }
 
@@ -1157,27 +1210,73 @@ export class Client {
   }
 
   burst(at, color, count, force) {
-    for (let i = 0; i < count; i++) {
-      const m = box(this.scene, color, [at.x, at.y, at.z], [0.05, 0.05, 0.05]);
-      m.material = mat(color);
-      this.particles.push({
-        m, life: 0.6 + Math.random() * 0.6,
-        v: [(Math.random() - 0.5) * force * 2, Math.random() * force, (Math.random() - 0.5) * force * 2],
-      });
-    }
+    this.fx.burst(at, color, count, force);
   }
 
-  updateParticles(dt) {
-    this.particles = this.particles.filter((p) => {
-      p.life -= dt;
-      if (p.life <= 0) { this.scene.remove(p.m); return false; }
-      p.v[1] -= 9 * dt;
-      p.m.position.x += p.v[0] * dt;
-      p.m.position.y = Math.max(0.03, p.m.position.y + p.v[1] * dt);
-      p.m.position.z += p.v[2] * dt;
-      p.m.rotation.x += dt * 8;
-      return true;
-    });
+  // Everything that's purely for show.
+  juice(dt, s) {
+    const fx = this.fx;
+    const solids = this.level.solids;
+    fx.clearShadows();
+    for (const it of this.items.values()) {
+      if (!it.mesh.visible) continue;
+      const p = it.mesh.position;
+      const r = itemRadius(it.type);
+      const ground = groundHeight(solids, p.x, p.z, 0.05, p.y);
+      fx.shadow(p.x, ground, p.z, r * 1.7 * clamp(1.1 - (p.y - ground - r) * 0.5, 0.25, 1));
+      // Loot winks at you.
+      if (ITEMS[it.type].kind === 'loot' && Math.random() < dt * 0.55) {
+        fx.pop('glint', { x: p.x + (Math.random() - 0.5) * r, y: p.y + r * 0.8, z: p.z + (Math.random() - 0.5) * r }, 0.18, { vy: 0.02, life: 0.55 });
+      }
+    }
+
+    for (const n of this.npcs) {
+      if (!n.mesh.visible) continue;
+      fx.shadow(n.x, 0, n.z, 0.46);
+      n.noticed = (n.noticed || 0) - dt;
+      const mood = n.state === 4 ? 'dizzy' : n.state === 3 ? 'alert' : n.noticed > 0 ? 'hmm' : '';
+      if (mood !== n.mood) {
+        if (n.emote) this.scene.remove(n.emote);
+        n.mood = mood;
+        n.emote = mood ? symbol(mood, 0.001) : null;
+        if (n.emote) this.scene.add(n.emote);
+        n.moodAge = 0;
+      }
+      if (n.emote) {
+        n.moodAge += dt;
+        const grow = Math.min(1, n.moodAge * 7);
+        const near = clamp(Math.hypot(n.x - this.camera.position.x, n.z - this.camera.position.z) / 3.2, 0.4, 1);
+        n.emote.scale.setScalar(0.42 * near * grow * (1 + Math.sin(grow * Math.PI) * 0.35));
+        n.emote.position.set(n.x, (n.state === 4 ? 1.15 : 2.42) + Math.sin(this.time * 5) * 0.03, n.z);
+      }
+    }
+
+    this.stepTimer = (this.stepTimer || 0) - dt;
+    const step = this.stepTimer <= 0;
+    if (step) this.stepTimer = 0.14;
+    for (const [id, r] of this.raccoons) {
+      if (!r.mesh.visible) continue;
+      const ground = groundHeight(solids, r.x, r.z, 0.2, r.y + 0.05);
+      fx.shadow(r.x, ground, r.z, 0.33);
+      if (step && r.moving > 3.6 && r.y - ground < 0.05) fx.dust({ x: r.x, y: ground, z: r.z }, 0.07, id === this.me ? 2 : 1);
+    }
+
+    const b = this.body;
+    if (b) {
+      fx.shadow(b.x, 0, b.z, 0.68);
+      if (step && b.speed > 2.6) fx.dust({ x: b.x, y: 0, z: b.z }, 0.11, 3);
+      // Sweating it out.
+      if (leanAmount(b) > 0.42 && Math.random() < dt * 9) {
+        const head = mouth(b);
+        const side = Math.random() < 0.5 ? -1 : 1;
+        const r = rightOf(b.heading);
+        fx.pop('drop', { x: head.x + r.x * side * 0.3, y: head.y + 0.3, z: head.z + r.z * side * 0.3 }, 0.13, { vx: r.x * side * 0.8, vy: 0.9, vz: r.z * side * 0.8, gravity: 3.5 });
+      }
+    } else if (s) {
+      fx.shadow(s.cp[0], 0, s.cp[1], 0.72);
+    }
+    for (const g of this.gadgets.values()) if (g.type !== 'stink') fx.shadow(g.mesh.position.x, 0, g.mesh.position.z, 0.18);
+    fx.update(dt);
   }
 
   render(s) {

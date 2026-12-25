@@ -246,6 +246,19 @@ test('a head-and-arm player keeps arms down until they click', () => {
   assert.ok(reach() > resting + 0.6, `arm did not reach out: ${resting} -> ${reach()}`);
 });
 
+test('a paw aimed at one thing ignores what it passes on the way', () => {
+  const { game } = makeGame(['a']);
+  climbAll(game);
+  const { x, z } = game.guy;
+  const inTheWay = game.spawnItem('wallet', x + 0.34, 1.25, z - 0.45);
+  const meant = game.spawnItem('wallet', x + 0.34, 1.3, z - 1.25);
+  for (const item of [inTheWay, meant]) item.body.setGravityScale(0, true);
+  game.handle('p0', { t: 'in', k: 0, y: 0, p: 0, m: 0, a: [0.34, 1.3, 1.25] });
+  game.act(game.players.get('p0'), 'grab', 'right');
+  step(game, 1);
+  assert.equal(game.held.right, meant.id);
+});
+
 test('suspicion at 100 busts the party, and the round ends with results', () => {
   const { game, events } = makeGame(['a', 'b']);
   climbAll(game);

@@ -48,9 +48,18 @@ export class Hud {
     const clock = `${Math.floor(time / 60)}:${String(Math.floor(time % 60)).padStart(2, '0')}`;
     this.text('clock', phase === 'alley' ? 'Waiting outside' : phase === 'panic' ? `ANIMAL CONTROL ${clock}` : clock);
     $('clock').classList.toggle('alarm', phase === 'panic' || (phase === 'party' && time < 30));
-    $('susp-fill').style.width = `${susp}%`;
-    $('susp').classList.toggle('hot', susp > 70);
     const waiting = phase === 'alley';
+    $('susp-fill').style.width = `${susp}%`;
+    // The party's eye opens as they catch on.
+    const open = Math.round(waiting ? 8 : 9 + (susp / 100) * 11);
+    if (this.cache.get('eye') !== open) {
+      this.cache.set('eye', open);
+      $('eye-shape').setAttribute('d', `M2 16 Q22 ${16 - open} 42 16 Q22 ${16 + open} 2 16Z`);
+      const iris = Math.max(0, Math.min(6.5, open * 0.45 - 0.6));
+      $('eye-iris').setAttribute('r', String(iris));
+      $('eye-pupil').setAttribute('r', String(iris * 0.45));
+    }
+    $('susp').classList.toggle('hot', susp > 70);
     this.text('susp-face', waiting ? venue : susp >= 100 ? 'RACCOONS!' : susp > 70 ? 'They KNOW' : susp > 40 ? 'Suspicious…' : susp > 12 ? 'Hmm?' : 'Totally normal');
     this.text('why', waiting ? (isTouch ? 'Tap Shop for the black market' : 'B for the black market') : why ? `They noticed: ${why}` : '');
     this.text('room', room);

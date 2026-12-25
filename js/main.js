@@ -10,6 +10,7 @@ import { VENUES } from './venues/index.js';
 import { cleanCampaign, newCampaign } from './progress.js';
 import { isTouch } from './device.js';
 import { TouchControls } from './touch.js';
+import { startAttract } from './attract.js';
 
 const $ = (id) => document.getElementById(id);
 const make = (tag, className, text) => {
@@ -35,7 +36,7 @@ const store = {
 
 const NAMES = ['Bandit', 'Trashley', 'Sir Rummage', 'Noodle', 'Waffles', 'Dumpster Dan', 'Pickles', 'Meatball'];
 // The security camera draws the scene twice, so phones start without it.
-const settings = { sensitivity: 1, volume: 0.8, music: 0.5, cam: !isTouch, ...store.get('settings', {}) };
+const settings = { sensitivity: 1, volume: 0.8, music: 0.5, graphics: 'fancy', cam: !isTouch, ...store.get('settings', {}) };
 if (isTouch) document.body.classList.add('touch');
 const iPhone = /iPhone|iPad|iPod/.test(navigator.userAgent);
 $('ios-tip').hidden = !(iPhone && !navigator.standalone);
@@ -133,6 +134,21 @@ function showBrowser(on) {
 
 // ------------------------------------------------------------ starting
 let busy = false;
+
+// Signs inside the game are painted with this font, so load it first.
+const fontsReady = Promise.all([500, 600, 700].map((w) => document.fonts?.load(`${w} 40px Fredoka`))).catch(() => {});
+
+// The live scene behind the menu.
+let stopAttract = null;
+let started = false;
+fontsReady.then(() => {
+  if (started) return;
+  try {
+    stopAttract = startAttract($('attract'));
+  } catch (err) {
+    console.warn('No title scene:', err.message);
+  }
+});
 const tell = (text) => { $('menu-error').textContent = $('browser-error').textContent = text; };
 
 // kind: host | join | solo | public (slot 0 = quick join)
@@ -162,6 +178,7 @@ async function play(kind, slot = 0) {
     else if (kind === 'host') session = await hostRoom();
     else if (kind === 'public') session = await enterPublic({ name, token, slot });
     else session = soloRoom();
+    await fontsReady;
     // Decided before anybody can be called.
     if (session.slot && $('startmuted').checked) voice.setMuted(true);
     await start({ session, audio, voice, name });
@@ -175,6 +192,10 @@ async function play(kind, slot = 0) {
 }
 
 async function start({ session, audio, voice, name }) {
+  started = true;
+  stopAttract?.();
+  stopAttract = null;
+  $('attract')?.remove();
   const canvas = $('view');
   const hud = new Hud();
   const input = new Input(canvas);
@@ -297,6 +318,12 @@ function wireMenus({ audio, voice, input, hud, session, canvas, client, touch })
     $(key).value = settings[key];
     $(key).oninput = () => { settings[key] = Number($(key).value); apply(); };
   }
+  $('graphics').value = settings.graphics;
+  $('graphics').onchange = () => {
+    settings.graphics = $('graphics').value;
+    apply();
+    client.applyGraphics();
+  };
 
   // Everyone else in the room, with a mute button (and, for the host, a door).
   const drawCrew = () => {

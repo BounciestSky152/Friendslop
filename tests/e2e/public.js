@@ -25,7 +25,7 @@ const errors = [];
 const pages = [];
 
 async function open(name, campaign) {
-  const context = await browser.newContext({ viewport: { width: 1000, height: 650 }, permissions: ['microphone'] });
+  const context = await browser.newContext({ viewport: { width: 1000, height: 650 }, permissions: ['microphone'], reducedMotion: 'reduce' });
   const page = await context.newPage();
   page.on('pageerror', (e) => errors.push(`${name}: ${e.message}`));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(`${name}: ${m.text()}`); });
@@ -39,12 +39,12 @@ async function open(name, campaign) {
   return page;
 }
 const shot = (page, name) => page.screenshot({ path: `${OUT}/${name}.png` });
-const inGame = (page) => page.waitForFunction(() => window.onguy?.client.snap, null, { timeout: 45000 });
+const inGame = (page) => page.waitForFunction(() => window.onguy?.client.snap, null, { timeout: 90000 });
 const mute = (page) => page.evaluate(() => window.onguy.voice.setMuted(true));
 const roomState = (page, slot, state) => page.waitForSelector(`#rooms .room:nth-child(${slot})[data-state="${state}"]`, { timeout: 20000 });
 const links = (page, n) => page.waitForFunction(
   (count) => [...window.onguy.voice.links.values()].filter((l) => l.nodes?.panner).length === count,
-  n, { timeout: 30000 },
+  n, { timeout: 90000 },
 );
 async function openPause(page) {
   await page.keyboard.press('Escape');

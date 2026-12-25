@@ -12,10 +12,12 @@
   <link rel="apple-touch-icon" href="assets/icon-180.png">
   <title>TOTALLY ONE GUY</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🦝</text></svg>">
+  <link rel="preload" href="vendor/fonts/fredoka-600.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
   <canvas id="view" tabindex="0"></canvas>
+  <canvas id="attract" aria-hidden="true"></canvas>
 
   <div id="hud" hidden>
     <div id="mask"></div>
@@ -33,6 +35,7 @@
     <div id="topcenter">
       <div id="clock"></div>
       <div id="susp" class="panel">
+        <svg id="eye" viewBox="0 0 44 32" aria-hidden="true"><path id="eye-shape" d="M2 16 Q22 7 42 16 Q22 25 2 16Z"/><circle id="eye-iris" cx="22" cy="16" r="0"/><circle id="eye-pupil" cx="22" cy="16" r="0"/></svg>
         <span id="susp-face"></span>
         <div class="meter"><i id="susp-fill"></i></div>
         <small id="why"></small>
@@ -74,6 +77,7 @@
       <label>Mouse sensitivity <input id="sensitivity" type="range" min="0.3" max="2.5" step="0.1"></label>
       <label>Volume <input id="volume" type="range" min="0" max="1" step="0.05"></label>
       <label>Music <input id="music" type="range" min="0" max="1" step="0.05"></label>
+      <label>Graphics <select id="graphics"><option value="fancy">Fancy (outlines)</option><option value="fast">Fast</option></select></label>
       <p class="dim keys">M mute mic · V security cam · Tab role card · Enter chat<br>Z use gadget · X switch gadget · B black market (in the alley)</p>
       <button id="resume">Back to being a man</button>
       <button id="quit" class="ghost">Leave party</button>
@@ -122,12 +126,13 @@
       <button id="public">Play with strangers</button>
       <button id="solo" class="ghost">Practice alone (works offline)</button>
       <p id="menu-error"></p>
+      <details class="how-box"><summary>How to play</summary>
       <ol class="how">
         <li><b>Get in the coat.</b> The order you climb in decides who is the legs, the arms and the head.</li>
         <li><b>Act natural.</b> Don’t wobble, don’t flail, and knees must not talk.</li>
         <li><b>Rob the party.</b> Pocket loot, feed the head, walk out.</li>
         <li><b>Spend it.</b> Upgrades, gadgets and silly hats between nights.</li>
-      </ol>
+      </ol></details>
       <p class="dim">Headphones and a mic recommended: your voice is the guy’s voice.</p>
       <p class="dim" id="ios-tip" hidden>On iPhone, for full screen: tap Share, then “Add to Home Screen”.</p>
     </div>

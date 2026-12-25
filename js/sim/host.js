@@ -109,6 +109,7 @@ export class HostGame {
     this.lastBump = 0;
     this.gadgets = [];
     this.nextGadgetId = 1;
+    this.noticing = new Map(); // guests currently giving the man a funny look
     this.tick_ = 0;
     this.result = null;
     resetEvents(this);
@@ -316,10 +317,20 @@ export class HostGame {
     const hand = handWorld(b, side);
     const owner = this.owner(side);
     const aim = owner?.input.aim ? fromLocal(b, owner.input.aim) : hand;
+    // What is the player pointing at, if anything?
+    let meant = null;
+    let meantD = 0.1;
+    for (const item of this.items.values()) {
+      if (item.carried) continue;
+      const d = dist3(aim, item.body.translation()) - itemRadius(item.type);
+      if (d < meantD) { meantD = d; meant = item; }
+    }
+    // Until the paw gets there, it only closes on that.
+    const arrived = dist3(hand, aim) < 0.25;
     let best = null;
     let bestD = 0.3;
     for (const item of this.items.values()) {
-      if (item.carried) continue;
+      if (item.carried || (meant && !arrived && item !== meant)) continue;
       const p = item.body.translation();
       const d = Math.min(dist3(hand, p), dist3(aim, p) + (dist3(hand, aim) > 0.7 ? 1 : 0)) - itemRadius(item.type);
       if (d < bestD) { bestD = d; best = item; }
@@ -577,6 +588,7 @@ export class HostGame {
   // ---------------------------------------------------------------- suspicion
   suspect(amount, why, npc) {
     if (this.phase !== 'party' || amount <= 0) return;
+    if (npc) this.noticing.set(npc.id, 40);
     this.susp = Math.min(100, this.susp + amount * sharpnessFor(this.night) * this.mods.suspicion);
     this.why = why;
     this.whyT = 2.5;
@@ -688,6 +700,7 @@ export class HostGame {
     this.climbLock -= dt;
     this.whyT -= dt;
     if (!this.prompt) this.replied = false;
+    for (const [id, left] of this.noticing) this.noticing.set(id, left - 1);
 
     this.tickGuy(dt);
     this.tickPlayers(dt);
@@ -869,7 +882,10 @@ export class HostGame {
       }
     }
     const crowd = 1 + 0.12 * Math.max(0, watchers.length - 1);
-    if (total > 0) this.suspect(total * crowd * dt, why, watchers[0]);
+    if (total > 0) {
+      for (const n of watchers) this.noticing.set(n.id, 40);
+      this.suspect(total * crowd * dt, why, watchers[0]);
+    }
     else this.susp = Math.max(0, this.susp - CFG.suspicion.decay * dt);
   }
 
@@ -1099,7 +1115,7 @@ export class HostGame {
       coat: this.coat,
       cp: [r(this.coatPos.x), r(this.coatPos.z), r(this.coatPos.heading)],
       p: players,
-      n: this.npcs.map((n) => [r(n.x), r(n.z), r(n.yaw), NPC_STATE[n.state]]),
+      n: this.npcs.map((n) => [r(n.x), r(n.z), r(n.yaw), NPC_STATE[n.state], this.noticing.get(n.id) > 0 ? 1 : 0]),
       prompt: this.prompt && [this.prompt.npc, this.prompt.kind],
       ev: this.event && [this.event.id, this.event.phase, round(this.event.t, 10)],
       st: featureSnapshot(this),

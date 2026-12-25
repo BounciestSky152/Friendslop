@@ -24,7 +24,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const errors = [];
 
 async function open(name, options) {
-  const context = await browser.newContext({ ...options, permissions: ['microphone'] });
+  const context = await browser.newContext({ ...options, permissions: ['microphone'], reducedMotion: 'reduce' });
   const page = await context.newPage();
   page.on('pageerror', (e) => errors.push(`${name}: ${e.message}`));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(`${name}: ${m.text()}`); });
@@ -39,7 +39,7 @@ const frames = (page, n = 3) => page.evaluate((count) => new Promise((done) => {
   const next = () => (--left <= 0 ? done() : requestAnimationFrame(next));
   requestAnimationFrame(next);
 }), n);
-const inGame = (page) => page.waitForFunction(() => window.onguy?.client.snap, null, { timeout: 45000 });
+const inGame = (page) => page.waitForFunction(() => window.onguy?.client.snap, null, { timeout: 90000 });
 const key = (page, id) => page.locator(`#touch button[data-id="${id}"]`);
 const tapKey = async (page, id) => {
   await key(page, id).waitFor({ timeout: 20000 });

@@ -10,7 +10,7 @@ export const EXIT_Z = 9.6; // walking south of this means you've left the party
 export const CRATE = { x: -4.2, z: 7.2 }; // where caught raccoons end up
 export const COAT_START = { x: 0, z: 13.2 };
 
-export const ALLEY = { name: 'Alley', minX: -10, maxX: 10, minZ: 8, maxZ: 16, floor: 0x3a3a46, style: 'gravel', outdoor: true };
+export const ALLEY = { name: 'Alley', minX: -10, maxX: 10, minZ: 8, maxZ: 16, floor: 0x595672, style: 'gravel', outdoor: true };
 
 export const box = (x0, x1, z0, z1, h, kind, y0 = 0) => ({ x0, x1, z0, z1, y0, y1: y0 + h, kind });
 
