@@ -87,8 +87,9 @@ export function stepBody(b, dt, input, solids, load = {}, random = Math.random, 
   const reach = G.reachMax + (mods.reach || 0);
   b.age += dt;
 
-  // Feet.
-  b.heading += input.turn * G.turn * dt;
+  // Feet. Turning eases in and out rather than snapping.
+  b.spin = (b.spin || 0) + (input.turn * G.turn - (b.spin || 0)) * Math.min(1, dt * G.turnSharpness);
+  b.heading += b.spin * dt;
   const f = forward(b.heading);
   const speed = quick * (input.walk > 0 ? input.walk * (input.run ? G.run : G.walk) : input.walk * G.back);
   const px = b.vx;
@@ -140,7 +141,7 @@ export function stepBody(b, dt, input, solids, load = {}, random = Math.random, 
   if (gust.t <= 0) {
     gust.t = 0.25 + random() * 0.45;
     const moving = Math.hypot(b.vx, b.vz);
-    const size = (0.22 + moving * 0.55) * wobble * (0.4 + random() * 0.6);
+    const size = (0.18 + moving * 0.48) * wobble * (0.4 + random() * 0.6);
     const a = random() * Math.PI * 2;
     gust.tx = Math.cos(a) * size;
     gust.tz = Math.sin(a) * size;
@@ -162,8 +163,9 @@ export function stepBody(b, dt, input, solids, load = {}, random = Math.random, 
     const yaw = input.leanYaw ?? b.heading;
     const lf = forward(yaw);
     const lr = rightOf(yaw);
-    ax += (lr.x * input.lean.x + lf.x * input.lean.y) * G.leanInput;
-    az += (lr.z * input.lean.x + lf.z * input.lean.y) * G.leanInput;
+    const strength = G.leanInput * (mods.lean || 1);
+    ax += (lr.x * input.lean.x + lf.x * input.lean.y) * strength;
+    az += (lr.z * input.lean.x + lf.z * input.lean.y) * strength;
   }
 
   // Arms: spring toward their targets; outstretched weight drags the torso.

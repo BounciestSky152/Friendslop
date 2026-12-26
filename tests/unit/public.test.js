@@ -1,15 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import R from '@dimforge/rapier3d-compat';
-import { HostGame, PUBLIC_RESULTS_SECONDS, IDLE_SECONDS } from '../../js/sim/host.js';
+import { HostGame, PUBLIC_RESULTS_SECONDS, PUBLIC_CLUB_SECONDS, IDLE_SECONDS } from '../../js/sim/host.js';
 
 await R.init();
 
 const step = (game, seconds) => { for (let i = 0; i < seconds * 60; i++) game.tick(1 / 60); };
-const makeGame = (open, names = ['a', 'b']) => {
+const makeGame = (open, names = ['a', 'b'], { heist = true } = {}) => {
   const inbox = [];
   const game = new HostGame(R, { send: (id, m) => inbox.push(m), broadcast: (m) => inbox.push(m) }, { seed: 5, open });
   names.forEach((n, i) => game.addPlayer(`p${i}`, n));
+  if (heist) game.startHeist();
   return { game, events: (e) => inbox.filter((m) => m.e === e) };
 };
 const climb = (game, ...ids) => {
@@ -27,7 +28,7 @@ test('a public room starts the next night by itself', () => {
     game.finish('time');
     assert.equal(events('results')[0].auto, open ? PUBLIC_RESULTS_SECONDS : 0);
     step(game, PUBLIC_RESULTS_SECONDS + 1);
-    assert.equal(game.phase, open ? 'alley' : 'results');
+    assert.equal(game.phase, open ? 'club' : 'results');
   }
 });
 
@@ -63,8 +64,16 @@ test('chat cannot be flooded', () => {
 test('only the host may move a public room on', () => {
   const { game } = makeGame(true);
   game.finish('time');
-  game.handle('p1', { t: 'next', venue: 'casino' });
+  game.handle('p1', { t: 'next' });
   assert.equal(game.phase, 'results');
-  game.handle('p0', { t: 'next', venue: 'casino' });
-  assert.equal(game.level.venue.id, 'casino');
+  game.handle('p0', { t: 'next' });
+  assert.equal(game.phase, 'club');
+});
+
+test('a public clubhouse sets off by itself, even with a sleeper in it', () => {
+  const { game } = makeGame(true, ['a', 'b'], { heist: false });
+  step(game, PUBLIC_CLUB_SECONDS - 5);
+  assert.equal(game.phase, 'club');
+  step(game, 6);
+  assert.equal(game.phase, 'alley');
 });

@@ -34,8 +34,11 @@ export class Input {
     addEventListener('mouseup', (e) => {
       if (this.keys.delete(`Mouse${e.button}`)) emit('up', `Mouse${e.button}`, e);
     });
+    // Capturing the mouse again can report one huge jump: skip that moment.
+    let lockedAt = 0;
+    document.addEventListener('pointerlockchange', () => { lockedAt = performance.now(); });
     addEventListener('mousemove', (e) => {
-      if (document.pointerLockElement !== canvas) return;
+      if (document.pointerLockElement !== canvas || performance.now() - lockedAt < 120) return;
       this.dx += e.movementX;
       this.dy += e.movementY;
     });

@@ -13,7 +13,10 @@ export const inStink = (game, x, z) =>
 export const activeMouse = (game) => game.gadgets?.find((g) => g.type === 'mouse') || null;
 
 export function useGadget(game, player, type) {
-  if (!Object.hasOwn(GADGETS, type) || !(game.campaign.gadgets[type] > 0)) return false;
+  if (!Object.hasOwn(GADGETS, type) || game.phase === 'club' || game.phase === 'results') return false;
+  const me = game.profile(player);
+  const slot = me.pockets.indexOf(type);
+  if (slot < 0) return false;
   let from;
   if (player.inCoat) {
     if (!game.guy) return false;
@@ -33,9 +36,9 @@ export function useGadget(game, player, type) {
     const at = collideCircle(game.level.solids, from.x + f.x * ahead, from.z + f.z * ahead, 0.2, 0, 0.5);
     game.gadgets.push({ id: game.nextGadgetId++, type, x: at.x, z: at.z, yaw: from.yaw, age: 0 });
   }
-  game.campaign.gadgets[type] -= 1;
+  me.pockets.splice(slot, 1);
   game.save();
-  game.io.broadcast({ t: 'ev', e: 'gadget', type, x: from.x, z: from.z, name: player.name, inv: game.campaign.gadgets });
+  game.io.broadcast({ t: 'ev', e: 'gadget', type, x: from.x, z: from.z, name: player.name });
   return true;
 }
 
@@ -68,7 +71,7 @@ function slip(game, peel) {
     n.path = [];
     game.io.broadcast({ t: 'ev', e: 'slip', x: n.x, z: n.z });
     game.say(n, game.random.pick(['WHOOOOA!', 'My hip!', 'Who eats bananas at a gala?!']), 2.5);
-    game.progress('slip', 1);
+    game.track('slip', 1);
     game.calm(8); // everyone is looking at them instead
     return true;
   }

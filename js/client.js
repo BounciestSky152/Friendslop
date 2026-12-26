@@ -3,19 +3,24 @@ import * as THREE from '../vendor/three.module.js';
 import { CFG, ROLE_SETS } from './config.js';
 import { ITEMS } from './items.js';
 import { buildLevel, roomAt, CRATE } from './level.js';
-import { GADGETS, COATS, modifiers } from './progress.js';
+import { venueById, CLUB } from './venues/index.js';
+import { GADGETS, COATS, modifiers, newProfile } from './progress.js';
+import { QUESTS } from './quests.js';
 import { Shop } from './shop.js';
 import { segmentHit, groundHeight } from './geo.js';
 import { Effects, symbol } from './fx.js';
 import { setOutlines } from './look.js';
-import { clamp, damp, lerp, lerpAngle, angleDiff, lookDir } from './util.js';
-import { buildScene, updateStations } from './scene.js';
+import { clamp, damp, lerp, lookDir, Glide } from './util.js';
+import { buildScene, updateStations, followShadows } from './scene.js';
+import { buildClubhouse } from './clubhouse-scene.js';
+import { Bloom } from './post.js';
 import { makeGuy, makeRaccoon, makeCoatPile, makeNpc, makeItem, makeGadget, poseGuy } from './models.js';
 import {
   createBody, torsoPoint, shoulder, mouth, eyes, forward, rightOf, toLocal, leanAmount,
 } from './sim/body.js';
 import { shakeSpot } from './sim/npc.js';
 import { K, EVENTS } from './sim/protocol.js';
+import { dialogFor, replyText } from './sim/dialog.js';
 import { Raccoon } from './raccoon.js';
 import { isTouch } from './device.js';
 import { ROLE_INFO } from './hud.js';
@@ -38,7 +43,10 @@ export class Client {
     this.slow = 0;
     this.renderer.toneMapping = THREE.NeutralToneMapping;
     this.renderer.toneMappingExposure = 1.05;
-    this.outlines = settings.graphics !== 'fast';
+    this.renderer.shadowMap.enabled = true; // the key light decides whether to cast
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.bloom = Bloom.supported(this.renderer) ? new Bloom(this.renderer) : null;
+    this.quality = settings.graphics;
     this.camera = new THREE.PerspectiveCamera(75, 1, 0.04, 90);
     this.spyCamera = new THREE.PerspectiveCamera(58, 1.6, 0.1, 60);
     this.players = new Map(); // id -> {name, color}
@@ -64,15 +72,19 @@ export class Client {
     this.resultsShown = false;
     this.gadget = 'banana';
     this.gadgets = new Map();
+    this.mine = newProfile(); // my pockets, points and quests
+    this.spectating = '';
+    this.span = 0.05; // time between snapshots, as they actually arrive
     this.shop = new Shop(document.getElementById('results'), {
       buy: (kind, id) => this.session.toHost({ t: 'buy', kind, id }),
       equip: (kind, id) => this.session.toHost({ t: 'equip', kind, id }),
-      next: (venue) => this.session.toHost({ t: 'next', venue }),
-      venue: (venue) => {
-        if (venue !== this.campaign.venue) this.session.toHost({ t: 'venue', venue });
-        this.closeShop();
-      },
+      next: () => this.session.toHost({ t: 'next' }),
       close: () => this.closeShop(),
+    });
+    this.hud.wire({
+      bail: () => this.act('bail'),
+      watch: (step) => this.cycleSpectate(step),
+      back: () => { this.spectating = ''; },
     });
 
     input.on((type, code) => this.onKey(type, code));
@@ -94,13 +106,20 @@ export class Client {
     this.resultsShown = false;
     if (this.scene) {
       this.scene.traverse((o) => { o.material?.map?.dispose?.(); });
+      this.key?.shadow.dispose();
     }
     this.levelId = msg.seed;
     this.campaign = msg.campaign;
     this.level = buildLevel(msg.venue, msg.seed);
     this.tall = this.level.solids.filter((s) => s.y1 > 1.4);
     this.vaultDoor = this.level.solids.find((s) => s.kind === 'vaultdoor');
-    const built = buildScene(this.level);
+    const den = !!this.level.venue.den;
+    const built = den ? buildClubhouse(this.level, msg.campaign) : buildScene(this.level);
+    this.key = built.key;
+    this.spectating = '';
+    this.focus = null;
+    this.guyGlide = new Glide([2, 6, 7]);
+    this.lastSnapAt = 0;
     this.scene = built.scene;
     this.tiles = built.tiles;
     this.animate = built.animate;
@@ -115,7 +134,7 @@ export class Client {
       const mesh = makeNpc(kind, look, msg.venue);
       mesh.visible = false;
       this.scene.add(mesh);
-      const npc = { id, kind, name, look, mesh, x: 0, z: 0, yaw: 0, to: null, moving: 0, state: 0, talk: 0, swing: 0 };
+      const npc = { id, kind, name, look, mesh, x: 0, z: 0, yaw: 0, glide: new Glide([2]), moving: 0, state: 0, talk: 0, swing: 0 };
       this.hud.pin('tag npc', name, () => (this.showName(npc) ? [npc.x, 2.25, npc.z] : null));
       return npc;
     });
@@ -128,11 +147,24 @@ export class Client {
     this.lastRoles = '';
     this.handMarker = null;
     this.guySay = null;
+    this.setQuality(this.quality);
   }
 
   applyGraphics() {
-    this.outlines = this.settings.graphics !== 'fast';
-    if (this.scene) setOutlines(this.scene, this.outlines);
+    this.setQuality(this.settings.graphics);
+  }
+
+  // best: outlines, shadows and glow. fancy: outlines. fast: neither.
+  setQuality(quality) {
+    this.quality = quality;
+    if (!this.scene) return;
+    setOutlines(this.scene, this.outlines);
+    if (this.key) this.key.castShadow = quality === 'best';
+    if (quality !== 'best') this.bloom?.dispose();
+  }
+
+  get outlines() {
+    return this.quality !== 'fast';
   }
 
   // (Re)build the guy in whatever the crew is wearing tonight.
@@ -150,11 +182,12 @@ export class Client {
     if (!this.outlines) setOutlines(this.scene, false);
   }
 
-  openShop(result) {
+  // The night's report (with a result), or one of the clubhouse counters.
+  openShop(result, tab) {
     document.exitPointerLock?.();
     this.input.releaseAll();
     this.input.enabled = false;
-    this.shop.open({ result, campaign: this.campaign, isHost: this.session.isHost });
+    this.shop.open({ result, tab, campaign: this.campaign, me: this.mine, isHost: this.session.isHost });
   }
 
   closeShop() {
@@ -174,7 +207,10 @@ export class Client {
     mesh.quaternion.set(...q);
     if (!this.outlines) setOutlines(mesh, false);
     this.scene.add(mesh);
-    this.items.set(id, { id, type, mesh, pos: new THREE.Vector3(...p), quat: new THREE.Quaternion(...q) });
+    this.items.set(id, {
+      id, type, mesh, pos: new THREE.Vector3(...p), quat: new THREE.Quaternion(...q),
+      from: new THREE.Vector3(...p), fromQuat: new THREE.Quaternion(...q), at: 0,
+    });
   }
 
   raccoonFor(id) {
@@ -184,7 +220,7 @@ export class Client {
       const mesh = makeRaccoon(color);
       if (!this.outlines) setOutlines(mesh, false);
       this.scene.add(mesh);
-      r = { id, mesh, x: 0, y: 0, z: 0, yaw: 0, moving: 0, mic: 0, fresh: true };
+      r = { id, mesh, x: 0, y: 0, z: 0, yaw: 0, moving: 0, mic: 0, fresh: true, flair: '', glide: new Glide([3]) };
       this.raccoons.set(id, r);
       if (id !== this.me) {
         r.tag = this.hud.pin('tag', this.players.get(id).name, () => (r.mesh.visible ? [r.x, r.y + 0.85, r.z] : null));
@@ -192,6 +228,16 @@ export class Client {
       }
     }
     return r;
+  }
+
+  // New hat, new raccoon.
+  redress(r, flair) {
+    this.scene.remove(r.mesh);
+    r.flair = flair;
+    r.mesh = makeRaccoon(this.players.get(r.id).color, flair);
+    if (!this.outlines) setOutlines(r.mesh, false);
+    r.mesh.position.set(r.x, r.y, r.z);
+    this.scene.add(r.mesh);
   }
 
   // ---------------------------------------------------------------- network
@@ -227,6 +273,13 @@ export class Client {
     if (this.snap && s.s <= this.snap.s) return;
     const first = !this.snap;
     this.snap = s;
+    const now = this.time;
+    if (this.lastSnapAt) this.span = clamp(lerp(this.span, now - this.lastSnapAt, 0.1), 0.04, 0.12);
+    this.lastSnapAt = now;
+    if (s.guy) {
+      const [x, z, heading, lx, lz, hop, phase, , headYaw, headPitch, ...hands] = s.guy;
+      this.guyGlide.aim([x, z, heading, lx, lz, hop, phase, headYaw, headPitch, ...hands.slice(0, 6)], now, this.span);
+    } else this.guyGlide.to = null;
     this.syncGadgets(s.g);
     // The vault door is the one wall that moves.
     if (this.vaultDoor) {
@@ -239,6 +292,9 @@ export class Client {
     for (const [id, x, y, z, qx, qy, qz, qw] of s.i) {
       const it = this.items.get(id);
       if (!it) continue;
+      it.from.copy(it.mesh.position);
+      it.fromQuat.copy(it.mesh.quaternion);
+      it.at = now;
       it.pos.set(x, y, z);
       it.quat.set(qx, qy, qz, qw);
     }
@@ -247,7 +303,7 @@ export class Client {
       if (!n) return;
       if (noticing) n.noticed = 0.7;
       if (first) Object.assign(n, { x, z, yaw });
-      n.to = { x, z, yaw };
+      n.glide.aim([x, z, yaw], now, this.span);
       n.state = state;
       n.mesh.visible = true;
     });
@@ -255,10 +311,18 @@ export class Client {
       // Positions can outrun the player list; wait until we know who this is.
       if (!this.players.has(id)) continue;
       const r = this.raccoonFor(id);
-      const [x, y, z, yaw, moving, mic, caught, mouthItem, stun] = data;
-      r.to = { x, y, z, yaw };
+      const [x, y, z, yaw, moving, mic, caught, mouthItem, stun, , pockets, quests, points, flair, worn] = data;
+      r.glide.aim([x, y, z, yaw], now, this.span);
       Object.assign(r, { movingTo: moving, mic, caught: !!caught, mouthItem, stun: !!stun });
       if (r.fresh) { Object.assign(r, { x, y, z, yaw }); r.fresh = false; }
+      if (r.flair !== worn) this.redress(r, worn);
+      if (id !== this.me) continue;
+      const mine = { pockets, quests: quests.map(([q, n, done]) => ({ id: q, n, done: !!done })), points, flair, worn };
+      const key = JSON.stringify(mine);
+      if (key === this.mineKey) continue;
+      this.mineKey = key;
+      this.mine = mine;
+      this.shop.update(this.campaign, mine);
     }
   }
 
@@ -391,7 +455,21 @@ export class Client {
       case 'bust':
         play('scratch', null);
         this.shake = 0.4;
-        this.hud.banner('BUSTED!', 'Get the coat to the alley before animal control arrives', 3.5);
+        this.hud.banner('BUSTED!', 'Animal control is coming: hide in the coat, or get it to the alley', 3.5);
+        break;
+      case 'raid':
+        play('alarm', null);
+        this.shake = 0.6;
+        this.hud.banner('ANIMAL CONTROL', m.taken.length ? `${m.taken.join(' and ')} got taken to the pound` : 'They found nobody. Good hiding.', 3);
+        break;
+      case 'alibi':
+        play('task', null);
+        this.hud.banner('YOUR ALIBI HELD', 'They believed you. Do not push it.', 3);
+        break;
+      case 'quest':
+        play('task', null);
+        this.fx.confetti(this.guySpot(), 30);
+        this.hud.toast(`★ Quest done: ${m.text} (+${m.points} points if you stay out of the pound)`, 'good');
         break;
       case 'task':
         play('task', null);
@@ -400,7 +478,8 @@ export class Client {
         break;
       case 'caught':
         play('caught', null);
-        this.hud.toast(`${m.name} has been crated! (E at the crate in the foyer to free them)`, 'bad');
+        this.hud.toast(`${m.name} has been crated! Free them at the crate by the front door.`, 'bad');
+        if (m.id === this.me) this.hud.toast(isTouch ? 'Tap Watch to spectate your friends.' : 'Press E to spectate your friends.');
         break;
       case 'freed':
         play('freed', { x: m.x, y: 0.5, z: m.z });
@@ -416,10 +495,10 @@ export class Client {
         break;
       case 'campaign':
         this.campaign = m.campaign;
-        this.shop.update(m.campaign);
+        this.shop.update(m.campaign, this.mine);
         this.dress();
         play(m.bought ? 'pocket' : 'click', null);
-        if (m.bought) this.hud.toast(`${m.by} bought ${m.label}`, 'good');
+        if (m.bought) this.hud.toast(m.kind === 'quest' ? `${m.by} took a quest: ${m.label}` : `${m.by} bought ${m.label}`, 'good');
         break;
       case 'spawn':
       case 'collapse':
@@ -441,7 +520,6 @@ export class Client {
       case 'flash': play('shutter', null); this.hud.flash(); break;
       case 'cheers': play('clink', at); break;
       case 'gadget':
-        this.campaign.gadgets = m.inv;
         play(m.type === 'mouse' ? 'squeak' : m.type === 'stink' ? 'stink' : 'boing', { x: m.x, y: 0.3, z: m.z });
         this.hud.toast(`${m.name} used ${GADGETS[m.type].name}`);
         break;
@@ -460,10 +538,10 @@ export class Client {
       case 'slotwin': {
         const where = { x: m.x, y: 1.5, z: m.z };
         if (m.win) {
-          play(m.win >= 300 ? 'jackpot' : 'task', where);
+          play(m.win >= 150 ? 'jackpot' : 'task', where);
           this.float(`+$${m.win}`, where);
-          this.fx.burst(where, [0xffd23f, 0xfff2a8], m.win >= 300 ? 120 : 30, 2.2, { size: 0.06, life: 1.1, up: 1.6 });
-          if (m.win >= 300) this.hud.banner('JACKPOT!', 'Everyone is looking. Act like this happens to you a lot.');
+          this.fx.burst(where, [0xffd23f, 0xfff2a8], m.win >= 150 ? 120 : 30, 2.2, { size: 0.06, life: 1.1, up: 1.6 });
+          if (m.win >= 150) this.hud.banner('JACKPOT!', 'Everyone is looking. Act like this happens to you a lot.');
         } else play('click', where);
         break;
       }
@@ -499,6 +577,8 @@ export class Client {
 
   onKey(type, code) {
     if (!this.snap || this.resultsShown) return;
+    const crated = !!this.raccoons.get(this.me)?.caught;
+    if (crated && type === 'down' && this.spectateKey(code)) return;
     const roles = this.myRoles();
     const inCoat = roles.length > 0;
     const standing = !!this.snap.guy;
@@ -515,8 +595,11 @@ export class Client {
     }
     if (type !== 'down') return;
     if (code === 'KeyE') {
-      if (!inCoat) this.act('use');
-      else if (roles.includes('head')) this.act('bite');
+      if (!inCoat) {
+        const post = this.snap.ph === 'club' ? this.nearPost() : '';
+        if (post && post !== 'exit') this.openShop(null, post);
+        else this.act('use');
+      } else if (roles.includes('head')) this.act('bite');
     } else if (code === 'KeyF' && inCoat) {
       if (arms.length) this.act('pocket');
     } else if (code === 'Space' && inCoat) {
@@ -535,13 +618,50 @@ export class Client {
     } else if (code === 'KeyX') {
       const owned = this.ownedGadgets();
       this.gadget = owned[(owned.indexOf(this.gadget) + 1) % owned.length] || this.gadget;
-    } else if (code === 'KeyB' && this.snap.ph === 'alley') {
-      this.openShop(null);
     }
   }
 
   ownedGadgets() {
-    return Object.keys(GADGETS).filter((id) => this.campaign.gadgets[id] > 0);
+    return Object.keys(GADGETS).filter((id) => this.mine.pockets.includes(id));
+  }
+
+  // Which counter in the clubhouse this raccoon is standing at.
+  nearPost() {
+    const p = this.rac.pos;
+    const near = Object.entries(CLUB.posts).find(([, post]) => Math.hypot(p.x - post.x, p.z - post.z) < (post.radius || 1.3));
+    return near ? near[0] : '';
+  }
+
+  // ---------------------------------------------------------------- spectating
+  // Who is still out there: the man, the coat with friends in it, loose raccoons.
+  watchable(s) {
+    const out = s.guy ? ['guy'] : s.coat.length ? ['coat'] : [];
+    for (const [id, r] of this.raccoons) if (id !== this.me && !r.caught && !s.coat.includes(id)) out.push(id);
+    return out;
+  }
+
+  cycleSpectate(step) {
+    const list = this.watchable(this.snap);
+    const at = list.indexOf(this.spectating);
+    this.spectating = list.length ? list[at < 0 ? 0 : (at + step + list.length) % list.length] : '';
+  }
+
+  spectateKey(code) {
+    const on = !!this.spectating;
+    const forward = ['KeyE', 'Space', 'Mouse0'].includes(code) || (on && ['KeyD', 'ArrowRight'].includes(code));
+    if (forward) this.cycleSpectate(1);
+    else if (on && ['KeyA', 'ArrowLeft'].includes(code)) this.cycleSpectate(-1);
+    else if (on && code === 'KeyQ') this.spectating = '';
+    else return false;
+    return true;
+  }
+
+  watchName(s) {
+    if (this.spectating === 'guy' || this.spectating === 'coat') {
+      const names = s.coat.map((id) => this.players.get(id)?.name).filter(Boolean).join(', ');
+      return this.spectating === 'guy' ? `the guy (${names})` : `the coat (${names})`;
+    }
+    return this.players.get(this.spectating)?.name || '';
   }
 
   keyBits(inCoat) {
@@ -561,21 +681,21 @@ export class Client {
   // ---------------------------------------------------------------- frame
   // Slower machines trade sharpness for frame rate.
   pace(dt) {
-    this.slow = dt > 0.028 ? this.slow + dt : Math.max(0, this.slow - dt * 2);
-    if (!this.scene || this.slow < 3 || this.sharpness <= 0.6) return;
+    this.slow = dt > 0.036 ? this.slow + dt : Math.max(0, this.slow - dt * 2); // under ~28 fps
+    if (!this.scene || this.slow < 3) return;
     this.slow = 0;
-    if (this.sharpness <= 1 && this.outlines) {
-      this.outlines = false;
-      setOutlines(this.scene, false);
-      return;
+    // Give up the frills first, then sharpness, then the outlines.
+    if (this.quality === 'best') this.setQuality('fancy');
+    else if (this.sharpness <= 1 && this.quality === 'fancy') this.setQuality('fast');
+    else if (this.sharpness > 0.6) {
+      this.sharpness = Math.max(0.6, this.sharpness - 0.25);
+      this.renderer.setPixelRatio(this.sharpness);
+      this.resize();
     }
-    this.sharpness = Math.max(0.6, this.sharpness - 0.25);
-    this.renderer.setPixelRatio(this.sharpness);
-    this.resize();
   }
 
-  frame(dt) {
-    this.pace(dt);
+  frame(dt, elapsed = dt) {
+    this.pace(Math.min(elapsed, 0.5));
     this.time += dt;
     const mic = this.voice.sample(dt);
     this.audio.update();
@@ -588,11 +708,13 @@ export class Client {
     }
     const roles = this.myRoles();
     const inCoat = roles.length > 0;
+    const me = this.raccoons.get(this.me);
+    if (!me?.caught) this.spectating = '';
+    else if (this.spectating && !this.watchable(s).includes(this.spectating)) this.cycleSpectate(1);
     this.updateGuy(dt, s);
     this.chooseMode(roles, inCoat);
     this.aimLook(dx, dy, wheel);
 
-    const me = this.raccoons.get(this.me);
     if (!inCoat && me) {
       const i = this.input;
       const frozen = me.caught || this.resultsShown;
@@ -608,12 +730,13 @@ export class Client {
         },
         this.look.yaw,
         this.level.solids,
-        this.input.held('KeyF') && !s.guy ? 0.55 : me.mouthItem ? 0.85 : 1,
+        this.input.held('KeyF') && !s.guy && s.ph !== 'club' ? 0.55 : me.mouthItem ? 0.85 : 1,
+        modifiers(this.campaign.upgrades).hustle,
       );
     }
 
     this.updateEntities(dt, s);
-    this.placeCamera(roles);
+    this.placeCamera(dt);
     this.updateAim(roles);
     this.sendInput(dt, inCoat, mic);
     this.updateVoices(s);
@@ -640,11 +763,13 @@ export class Client {
         m.scale.setScalar(1 + Math.sin(this.time * 3) * 0.06);
       }
     }
+    const at = this.focus || this.camera.position;
+    if (this.key?.castShadow) followShadows(this.key, at.x, at.z);
     const dark = s.ev?.[0] === 'blackout';
     for (const l of this.lights) l.intensity = lerp(l.intensity, l.userData.power * (dark ? 0.09 : 1), damp(8, dt));
     this.tilt = lerp(this.tilt, s.st.tilt || 0, damp(8, dt));
     this.parts.glows.visible = !dark;
-    this.animate(this.time);
+    this.animate(this.time, dt);
   }
 
   controls(s, roles) {
@@ -668,7 +793,7 @@ export class Client {
         const verb = this.useVerb(s);
         if (verb) right.push(tap('use', verb, 'KeyE', { big: true }));
         right.push(hold('jump', 'Jump', 'Space'), tap('swat', 'Swat', 'Mouse0'));
-        const nearCoat = !s.guy && Math.hypot(this.rac.pos.x - s.cp[0], this.rac.pos.z - s.cp[1]) < 1.6;
+        const nearCoat = s.ph !== 'club' && !s.guy && Math.hypot(this.rac.pos.x - s.cp[0], this.rac.pos.z - s.cp[1]) < 1.6;
         if (nearCoat || this.touch.isOn('drag')) right.push(toggle('drag', 'Drag coat', 'KeyF', 'Let go'));
       }
     } else if (!s.guy) {
@@ -692,9 +817,9 @@ export class Client {
         if (kinds.includes('food') || this.touch.isOn('feed')) right.push(toggle('feed', 'Feed', 'KeyF', 'Feeding'));
       }
       if (head) {
-        const photo = s.ev?.[0] === 'photo';
         right.push(tap('bite', 'Bite', 'KeyE'));
-        right.push(tap('reply', photo ? 'Cheese!' : 'Reply', `Digit${1 + Math.floor(this.time / 3) % 4}`));
+        // Conversations are answered on the reply card itself.
+        if (s.ev?.[0] === 'photo') right.push(tap('reply', 'Cheese!', 'Digit1'));
       }
       if (legs) right.push(tap('hop', 'Hop', 'Space'), tap('clench', 'Clench', 'KeyC'));
       if (legs && head) left.push(hold('leanL', 'Lean', 'KeyQ'), hold('leanR', 'Lean', 'KeyR'));
@@ -702,13 +827,13 @@ export class Client {
     }
 
     const owned = this.ownedGadgets();
-    if (owned.length) {
-      right.push(tap('gadget', `${GADGETS[this.gadget]?.name.split(' ').pop()} ×${this.campaign.gadgets[this.gadget] || 0}`, 'KeyZ'));
+    if (owned.length && s.ph !== 'club') {
+      const count = this.mine.pockets.filter((id) => id === this.gadget).length;
+      right.push(tap('gadget', `${GADGETS[this.gadget]?.name.split(' ').pop()} ×${count}`, 'KeyZ'));
       if (owned.length > 1) top.push(tap('swap', 'Swap', 'KeyX'));
     }
-    if (s.ph === 'alley') top.push({ id: 'shop', label: 'Shop', action: 'shop' });
     const icons = {
-      jump: 'jump', swat: 'swat', drag: 'drag', stand: 'stand', bail: 'exit', cam: 'cam', swap: 'swap', shop: 'shop',
+      jump: 'jump', swat: 'swat', drag: 'drag', stand: 'stand', bail: 'exit', cam: 'cam', swap: 'swap',
       grab: 'grab', grabL: 'grab', grabR: 'grab', pocket: 'pocket', feed: 'feed', bite: 'bite', reply: 'reply',
       hop: 'hop', clench: 'clench', leanL: 'leanL', leanR: 'leanR', gadget: 'gadget', use: 'paw',
     };
@@ -718,6 +843,9 @@ export class Client {
 
   // The label for the raccoon's "use" button, from the same hint keyboards see.
   useVerb(s) {
+    const post = s.ph === 'club' ? this.nearPost() : '';
+    if (post === 'exit') return this.session.isHost ? 'Go!' : '';
+    if (post) return { bench: 'Upgrades', market: 'Market', wardrobe: 'Dress up', quests: 'Quests' }[post];
     const hint = this.useHint(s, false);
     if (!hint) return '';
     const what = hint.replace(/^E: /, '');
@@ -730,39 +858,24 @@ export class Client {
   }
 
   updateGuy(dt, s) {
-    if (!s.guy) {
+    const at = s.guy && this.guyGlide.sample(this.time);
+    if (!at) {
       this.body = null;
       return;
     }
-    const [x, z, heading, lx, lz, hop, phase, speed, headYaw, headPitch, ax, ay, az, bx, by, bz, tail] = s.guy;
-    if (!this.body) {
-      this.body = createBody(x, z, heading);
-      Object.assign(this.body.hands.left, { x: ax, y: ay, z: az });
-      Object.assign(this.body.hands.right, { x: bx, y: by, z: bz });
-    }
+    const [x, z, heading, lx, lz, hop, phase, headYaw, headPitch, ax, ay, az, bx, by, bz] = at;
+    this.body ||= createBody(x, z, heading);
     const b = this.body;
-    const t = damp(18, dt);
-    b.x = lerp(b.x, x, t);
-    b.z = lerp(b.z, z, t);
-    b.heading = lerpAngle(b.heading, heading, t);
-    b.lx = lerp(b.lx, lx, t);
-    b.lz = lerp(b.lz, lz, t);
-    b.hop = lerp(b.hop, hop, t);
-    b.phase += angleDiff(b.phase, phase) * t;
-    b.speed = speed;
-    b.head.yaw = lerp(b.head.yaw, headYaw, t);
-    b.head.pitch = lerp(b.head.pitch, headPitch, t);
-    b.tail = !!tail;
-    for (const [hand, hx, hy, hz] of [[b.hands.left, ax, ay, az], [b.hands.right, bx, by, bz]]) {
-      hand.x = lerp(hand.x, hx, t);
-      hand.y = lerp(hand.y, hy, t);
-      hand.z = lerp(hand.z, hz, t);
-    }
+    Object.assign(b, { x, z, heading, lx, lz, hop, phase, speed: s.guy[7], tail: !!s.guy[16] });
+    Object.assign(b.head, { yaw: headYaw, pitch: headPitch });
+    Object.assign(b.hands.left, { x: ax, y: ay, z: az });
+    Object.assign(b.hands.right, { x: bx, y: by, z: bz });
   }
 
   chooseMode(roles, inCoat) {
     let mode = 'raccoon';
     if (this.resultsShown) mode = 'results';
+    else if (this.spectating) mode = 'spectate';
     else if (inCoat && this.body) mode = roles.includes('head') ? 'head' : roles.includes('legs') && roles.length === 1 ? 'legs' : 'arms';
     else if (inCoat) mode = 'coat';
     if (mode === this.mode) return;
@@ -774,7 +887,7 @@ export class Client {
       }
     } else {
       this.look.yaw = worldYaw || 0;
-      this.look.pitch = mode === 'coat' ? -0.6 : -0.3;
+      this.look.pitch = mode === 'coat' ? -0.6 : mode === 'spectate' ? -0.35 : -0.3;
     }
     this.mode = mode;
   }
@@ -803,7 +916,22 @@ export class Client {
     return t >= 1 ? to : { x: lerp(from.x, to.x, t), y: lerp(from.y, to.y, t), z: lerp(from.z, to.z, t) };
   }
 
-  placeCamera(roles) {
+  // Ease after whatever the camera is watching instead of being bolted to it.
+  follow(target, dt) {
+    const f = this.focus;
+    if (!f || Math.hypot(target.x - f.x, target.y - f.y, target.z - f.z) > 2.5) this.focus = { ...target };
+    else for (const k of ['x', 'y', 'z']) f[k] = lerp(f[k], target[k], damp(20, dt));
+    return this.focus;
+  }
+
+  watchSpot(s) {
+    if (this.spectating === 'guy' && this.body) return torsoPoint(this.body, 1.45);
+    if (this.spectating === 'coat' || this.spectating === 'guy') return { x: s.cp[0], y: 0.55, z: s.cp[1] };
+    const r = this.raccoons.get(this.spectating);
+    return r ? { x: r.x, y: r.y + 0.55, z: r.z } : { x: CRATE.x, y: 0.6, z: CRATE.z };
+  }
+
+  placeCamera(dt) {
     const cam = this.camera;
     const look = this.look;
     let fov = 72;
@@ -823,7 +951,9 @@ export class Client {
       else want = torsoPoint(b, 0.66, 0, 0.5);
       pos = this.clearance({ x: b.x, y: want.y, z: b.z }, want);
       const sway = this.mode === 'legs' ? 0.5 : 1;
-      roll = -side * 0.6 * sway;
+      this.roll = lerp(this.roll || 0, -side * 0.45 * sway, damp(12, dt));
+      roll = this.roll;
+      this.focus = { x: b.x, y: 1, z: b.z };
       pitch = look.pitch - ahead * 0.45 * sway;
       if (this.mode === 'legs') {
         fov = 62;
@@ -832,6 +962,7 @@ export class Client {
     } else if (this.mode === 'results') {
       const a = this.time * 0.12;
       pos = { x: Math.sin(a) * 4, y: 3.1, z: -3 + Math.cos(a) * 4.2 };
+      this.focus = { x: 0, y: 0.8, z: -3 };
       cam.position.set(pos.x, pos.y, pos.z);
       cam.lookAt(0, 0.8, -3);
       this.setFov(70);
@@ -839,14 +970,14 @@ export class Client {
     } else {
       const s = this.snap;
       const me = this.raccoons.get(this.me);
-      const focus = this.mode === 'coat'
-        ? { x: s.cp[0], y: 0.55, z: s.cp[1] }
-        : me?.caught
-          ? { x: CRATE.x, y: 0.6, z: CRATE.z }
-          : { x: this.rac.pos.x, y: this.rac.pos.y + 0.58, z: this.rac.pos.z };
+      const focus = this.follow(this.mode === 'spectate' ? this.watchSpot(s)
+        : this.mode === 'coat' ? { x: s.cp[0], y: 0.55, z: s.cp[1] }
+          : me?.caught ? { x: CRATE.x, y: 0.6, z: CRATE.z }
+            : { x: this.rac.pos.x, y: this.rac.pos.y + 0.58, z: this.rac.pos.z }, dt);
       const d = lookDir(yaw, pitch);
-      const dist = this.mode === 'coat' ? this.dist + 0.3 : this.dist;
-      pos = this.clearance(focus, { x: focus.x - d.x * dist, y: clamp(focus.y - d.y * dist, 0.15, 3.1), z: focus.z - d.z * dist });
+      const dist = this.mode === 'coat' || this.spectating === 'guy' ? this.dist + 0.4 : this.dist;
+      const high = this.level.venue.den ? 4.2 : 3.1; // the yard has no ceiling
+      pos = this.clearance(focus, { x: focus.x - d.x * dist, y: clamp(focus.y - d.y * dist, 0.15, high), z: focus.z - d.z * dist });
       fov = 70;
     }
     const k = this.shake;
@@ -924,20 +1055,22 @@ export class Client {
   }
 
   updateEntities(dt, s) {
-    const t = damp(16, dt);
     for (const it of this.items.values()) {
-      it.mesh.position.lerp(it.pos, damp(22, dt));
-      it.mesh.quaternion.slerp(it.quat, damp(22, dt));
+      const k = clamp((this.time - it.at) / this.span, 0, 1);
+      it.mesh.position.lerpVectors(it.from, it.pos, k);
+      it.mesh.quaternion.slerpQuaternions(it.fromQuat, it.quat, k);
       it.mesh.visible = true;
+      // The thing you're about to grab says so.
+      const aimed = this.target?.near && this.target.item === it;
+      it.mesh.scale.setScalar(aimed ? 1.09 + Math.sin(this.time * 9) * 0.04 : 1);
     }
 
     this.npcs.forEach((n) => {
-      if (!n.to) return;
+      const at = n.glide.sample(this.time);
+      if (!at) return;
       const px = n.x;
       const pz = n.z;
-      n.x = lerp(n.x, n.to.x, t);
-      n.z = lerp(n.z, n.to.z, t);
-      n.yaw = lerpAngle(n.yaw, n.to.yaw, t);
+      [n.x, n.z, n.yaw] = at;
       n.moving = lerp(n.moving, Math.hypot(n.x - px, n.z - pz) / Math.max(dt, 1e-3), damp(10, dt));
       n.talk -= dt;
       n.swing -= dt;
@@ -953,17 +1086,15 @@ export class Client {
 
     // Raccoons.
     for (const [id, r] of this.raccoons) {
-      if (!r.to) continue;
+      const at = r.glide.sample(this.time);
+      if (!at) continue;
       const mine = id === this.me;
       const px = r.x;
       const pz = r.z;
       if (mine && !r.caught) {
         Object.assign(r, { x: this.rac.pos.x, y: this.rac.pos.y, z: this.rac.pos.z, yaw: this.rac.yaw });
       } else {
-        r.x = lerp(r.x, r.to.x, t);
-        r.y = lerp(r.y, r.to.y, t);
-        r.z = lerp(r.z, r.to.z, t);
-        r.yaw = lerpAngle(r.yaw, r.to.yaw, t);
+        [r.x, r.y, r.z, r.yaw] = at;
       }
       r.moving = mine ? this.rac.speed : lerp(r.moving, Math.hypot(r.x - px, r.z - pz) / Math.max(dt, 1e-3), damp(10, dt));
       r.mesh.visible = !s.coat.includes(id);
@@ -983,7 +1114,7 @@ export class Client {
     // The guy, or what is left of him.
     const b = this.body;
     this.guyMesh.visible = !!b;
-    this.coatMesh.visible = !b;
+    this.coatMesh.visible = !b && s.ph !== 'club';
     if (!b) {
       this.coatMesh.position.set(s.cp[0], 0, s.cp[1]);
       this.coatMesh.rotation.y = s.cp[2];
@@ -1062,15 +1193,21 @@ export class Client {
 
   updateHud(dt, s, roles, mic) {
     const inCoat = roles.length > 0;
+    const club = s.ph === 'club';
     const spot = this.body || this.rac.pos;
     const room = roomAt(this.level.rooms, spot.x, spot.z)?.name || '';
+    const gig = club ? venueById(this.campaign.venue).name : this.level.venue.name;
     this.hud.status({
       night: s.night, stash: s.stash, eaten: s.eaten, bonus: s.bonus, quota: s.quota, time: s.time,
-      phase: s.ph, susp: s.susp, why: s.why, room, venue: this.level.venue.name, tasks: s.tasks,
+      phase: s.ph, susp: s.susp, why: s.why, room, venue: gig, tasks: s.tasks,
       mic, muted: this.voice.muted, noMic: !this.voice.stream,
+      bank: this.campaign.bank, me: this.mine, go: s.go,
+      crew: club ? [...this.raccoons.values()].filter((r) => Math.hypot(r.x - CLUB.posts.exit.x, r.z - CLUB.posts.exit.z) < CLUB.posts.exit.radius).length : 0,
+      size: this.players.size,
     });
     const crew = s.coat.map((id, i) => [id, (ROLE_SETS[Math.min(s.coat.length, 4)][i] || []).map((x) => PART_NAME[x]).join(' + ')]);
-    this.hud.role(roles, crew, this.players);
+    this.hud.role(roles, crew, this.players, club);
+    this.hud.hopOut(inCoat && !this.resultsShown);
 
     const key = roles.join();
     if (s.guy && key && key !== this.lastRoles) {
@@ -1102,15 +1239,18 @@ export class Client {
     if (!s.guy && inCoat) warnings.push(`In the coat (${s.coat.length}). Waiting for the others… ${isTouch ? 'Tap Stand up to go now' : 'Space to stand up now'}`);
     if (s.exit > 0.05) warnings.push(`Leaving the party… ${(CFG.round.exitSeconds - s.exit).toFixed(1)}`);
     const me = this.raccoons.get(this.me);
-    if (me?.caught) warnings.push('You are in the crate. Scream for help.');
-    if (s.ph === 'alley' && !s.guy && !inCoat) warnings.push(`Everyone into the coat! (walk up to it, ${isTouch ? 'tap Climb in' : 'press E'})`);
+    this.hud.spectate(me?.caught && !this.resultsShown && s.ph !== 'results'
+      ? { on: !!this.spectating, name: this.spectating ? this.watchName(s) : '', can: this.watchable(s).length > 0 }
+      : null);
+    if (s.ph === 'panic' && !inCoat && !me?.caught) warnings.push('HIDE IN THE COAT before animal control gets here');
+    if (s.ph === 'alley' && !s.guy && !inCoat && !me?.caught) warnings.push(`Everyone into the coat! (walk up to it, ${isTouch ? 'tap Climb in' : 'press E'})`);
     if (s.st.warn) warnings.push('A BIG ONE IS COMING');
     if (b && inCoat) warnings.push(...this.handHints(s, roles));
     this.hud.warnings(warnings);
     this.hud.party(s.ev);
     const owned = this.ownedGadgets();
     if (!owned.includes(this.gadget)) this.gadget = owned[0] || 'banana';
-    this.hud.gadgets(this.campaign.gadgets, this.gadget);
+    this.hud.gadgets(club ? [] : this.mine.pockets, this.gadget);
 
     this.updatePrompt(s, roles);
 
@@ -1124,8 +1264,8 @@ export class Client {
 
     // Musical statues only works if the music really stops.
     const hush = s.ev && ((s.ev[0] === 'statues' && s.ev[1] === 'live') || s.ev[0] === 'blackout');
-    this.audio.setMood(hush ? '' : s.ph === 'panic' ? 'panic' : s.ph === 'party' ? 'party' : 'alley');
-    if (s.ph !== 'alley' && s.ph !== 'results' && s.time < 10 && Math.ceil(s.time) !== this.lastTick) {
+    this.audio.setMood(hush ? '' : s.ph === 'panic' || s.ph === 'raid' ? 'panic' : s.ph === 'party' ? 'party' : 'alley');
+    if ((s.ph === 'party' || s.ph === 'panic') && s.time < 10 && Math.ceil(s.time) !== this.lastTick) {
       this.lastTick = Math.ceil(s.time);
       this.audio.play('tick');
     }
@@ -1158,6 +1298,11 @@ export class Client {
     const me = this.raccoons.get(this.me);
     if (!me || me.caught) return '';
     const p = this.rac.pos;
+    if (s.ph === 'club') {
+      const post = this.nearPost();
+      if (post === 'exit') return this.session.isHost ? 'E: start the heist' : 'Waiting for the whole crew to pile in';
+      if (post) return `E: ${CLUB.posts[post].label}`;
+    }
     const breaker = this.level.venue.stations.find((q) => q.type === 'breaker');
     if (breaker && !s.st.off && Math.hypot(p.x - breaker.x, p.z - breaker.z) < 1.1) return 'E: cut the cameras';
     const crated = [...this.raccoons.values()].some((r) => r.caught);
@@ -1179,17 +1324,20 @@ export class Client {
   updatePrompt(s, roles) {
     const n = s.prompt && this.npcs.find((q) => q.id === s.prompt[0]);
     let text = '';
-    if (n && n.state === 2) {
-      if (s.prompt[1] === 'shake') {
-        text = roles.includes('left') || roles.includes('right')
-          ? `Shake ${n.name}'s hand: hold click on it`
-          : `ARMS: shake ${n.name}'s hand!`;
-      } else {
-        text = roles.includes('head')
-          ? `${n.name} wants a chat. Talk into your mic, or ${isTouch ? 'tap Reply' : 'press 1–4'}`
-          : `HEAD: answer ${n.name}! (everyone else, shush)`;
-      }
+    let card = null;
+    if (n && s.prompt[1] === 'shake' && n.state === 2) {
+      text = roles.includes('left') || roles.includes('right')
+        ? `Shake ${n.name}'s hand: hold click on it`
+        : `ARMS: shake ${n.name}'s hand!`;
+    } else if (n && s.prompt[1] === 'chat' && roles.length) {
+      const [, , topic, options, left] = s.prompt;
+      card = {
+        name: n.name, line: dialogFor(topic).q, replies: options.map((o) => replyText(topic, o)),
+        mine: roles.includes('head'), left: left / (14 + modifiers(this.campaign.upgrades).replyTime),
+        pick: (i) => this.act('say', i),
+      };
     }
+    this.hud.dialog(this.resultsShown ? null : card);
     this.hud.text('prompt', text);
     this.hud.show('prompt', !!text);
     if (n && s.prompt[1] === 'shake') {
@@ -1272,7 +1420,7 @@ export class Client {
         const r = rightOf(b.heading);
         fx.pop('drop', { x: head.x + r.x * side * 0.3, y: head.y + 0.3, z: head.z + r.z * side * 0.3 }, 0.13, { vx: r.x * side * 0.8, vy: 0.9, vz: r.z * side * 0.8, gravity: 3.5 });
       }
-    } else if (s) {
+    } else if (s && s.ph !== 'club') {
       fx.shadow(s.cp[0], 0, s.cp[1], 0.72);
     }
     for (const g of this.gadgets.values()) if (g.type !== 'stink') fx.shadow(g.mesh.position.x, 0, g.mesh.position.z, 0.18);
@@ -1283,7 +1431,8 @@ export class Client {
     const r = this.renderer;
     r.setViewport(0, 0, innerWidth, innerHeight);
     r.setScissorTest(false);
-    r.render(this.scene, this.camera);
+    if (this.quality === 'best' && this.bloom) this.bloom.render(this.scene, this.camera);
+    else r.render(this.scene, this.camera);
 
     // Security camera: watch yourselves be a disaster.
     const b = this.body;

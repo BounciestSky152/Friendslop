@@ -70,7 +70,7 @@ try {
     saved: JSON.parse(localStorage.getItem('onguy.campaign')),
   }));
   assert.deepEqual([opened.slot, opened.isHost, opened.open], [1, true, true]);
-  assert.deepEqual([opened.bank, opened.night, opened.venue], [0, 1, 'cruise']);
+  assert.deepEqual([opened.bank, opened.night, opened.venue], [0, 1, 'clubhouse']);
   assert.equal(opened.saved.bank, 5000, 'a public room must not touch your own savings');
   console.log('opened public room 1 with a fresh stash');
 

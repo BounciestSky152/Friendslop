@@ -1,7 +1,8 @@
 // The title screen: a live look into the party, with one very suspicious man.
 import * as THREE from '../vendor/three.module.js';
 import { buildLevel } from './level.js';
-import { buildScene, updateStations } from './scene.js';
+import { buildScene, updateStations, followShadows } from './scene.js';
+import { Bloom } from './post.js';
 import { makeGuy, poseGuy, makeRaccoon, makeNpc } from './models.js';
 import { createBody, shoulder, torsoPoint } from './sim/body.js';
 import { Effects } from './fx.js';
@@ -13,9 +14,15 @@ export function startAttract(canvas) {
   renderer.setPixelRatio(Math.min(devicePixelRatio, isTouch ? 1 : 1.5));
   renderer.toneMapping = THREE.NeutralToneMapping;
   renderer.toneMappingExposure = 1.05;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
+  const bloom = !isTouch && Bloom.supported(renderer) ? new Bloom(renderer) : null;
   const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 140);
   const level = buildLevel('mansion', 4);
-  const { scene, tiles, parts, animate } = buildScene(level);
+  const { scene, tiles, parts, animate, key } = buildScene(level);
+  key.castShadow = !isTouch;
+  followShadows(key, 0, -2.5);
+  const draw = () => (bloom ? bloom.render(scene, camera) : renderer.render(scene, camera));
   const fx = new Effects(scene);
 
   const guy = makeGuy();
@@ -48,7 +55,7 @@ export function startAttract(canvas) {
     if (innerWidth > 700 && innerWidth > innerHeight) camera.setViewOffset(innerWidth, innerHeight, innerWidth * 0.22, 0, innerWidth, innerHeight);
     else camera.clearViewOffset();
     camera.updateProjectionMatrix();
-    if (still) renderer.render(scene, camera);
+    if (still) draw();
   };
   let still = false; // set once we find the machine can't animate this smoothly
   addEventListener('resize', resize);
@@ -114,13 +121,15 @@ export function startAttract(canvas) {
     const sway = Math.sin(time * 0.17);
     camera.position.set(sway * 1.5, 1.95 + Math.sin(time * 0.23) * 0.1, 1.55);
     camera.lookAt(sway * 0.25, 1.22, -2.4);
-    renderer.render(scene, camera);
+    draw();
   };
   frame = requestAnimationFrame(tick);
 
   return () => {
     cancelAnimationFrame(frame);
     removeEventListener('resize', resize);
+    bloom?.dispose();
+    key.shadow.dispose();
     renderer.dispose();
     renderer.forceContextLoss();
     canvas.remove();

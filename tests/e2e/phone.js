@@ -73,9 +73,8 @@ const aimAt = async (page, id) => {
 };
 // Nothing important may be off screen or on top of another control.
 const layout = (page) => page.evaluate(() => {
-  const boxes = [...document.querySelectorAll('#touch button, #topleft, #topcenter, #invite, #balance, #mic, #rolecard')]
-    .filter((e) => e.offsetParent !== null || e.id === 'balance')
-    .filter((e) => !e.hidden && e.getBoundingClientRect().width > 0)
+  const boxes = [...document.querySelectorAll('#touch button, #topleft, #topcenter, #invite, #balance, #mic, #rolecard, #dialog, #spectate')]
+    .filter((e) => !e.hidden && e.getClientRects().length > 0 && e.getBoundingClientRect().width > 0)
     .map((e) => ({ name: e.dataset?.id || e.id, r: e.getBoundingClientRect() }));
   const off = boxes.filter(({ r }) => r.left < 0 || r.top < 0 || r.right > innerWidth + 1 || r.bottom > innerHeight + 1).map((b) => b.name);
   const clash = [];
@@ -117,12 +116,21 @@ try {
   await frames(phone);
   assert.equal(await phone.isHidden('#rotate'), true);
 
-  // Shop, menu and chat by touch.
-  await tapKey(phone, 'shop');
+  // Shop, menu and chat by touch: walk up to the market stall and tap it.
+  await phone.evaluate(() => {
+    const g = window.onguy.game;
+    g.campaign.bank = 200;
+    g.io.broadcast({ t: 'ev', e: 'campaign', campaign: g.publicCampaign(), by: 'test', label: '', bought: false });
+    window.onguy.client.rac.place(4.8, 0, -3.8, [0, 0, 0]);
+  });
+  await key(phone, 'use').filter({ hasText: 'Market' }).waitFor({ timeout: 40000 });
+  await tapKey(phone, 'use');
   await phone.waitForSelector('#results:not([hidden])');
+  await phone.locator('#buy-gadget-banana').tap();
+  await phone.waitForFunction(() => window.onguy.client.mine.pockets.length === 1);
   await shot(phone, '53-phone-shop');
-  await phone.locator('#results .foot button#next').scrollIntoViewIfNeeded();
-  await phone.locator('#results .foot button#next').tap();
+  await phone.locator('#results #close').scrollIntoViewIfNeeded();
+  await phone.locator('#results #close').tap();
   await phone.waitForSelector('#results', { state: 'hidden' });
   await tapKey(phone, 'menu');
   await phone.waitForSelector('#pause:not([hidden])');
@@ -135,6 +143,14 @@ try {
   await phone.press('#chat', 'Enter');
   await phone.waitForFunction(() => document.getElementById('chatlog').textContent.includes('hi from a phone'));
   console.log('shop, menu and chat work by touch');
+
+  // Off to work: into the pipe.
+  await phone.evaluate(() => {
+    window.onguy.game.campaign.venue = 'mansion';
+    window.onguy.client.rac.place(0, 0, 4.5, [0, 0, 0]);
+  });
+  await phone.waitForFunction(() => window.onguy.client.level.venue.id === 'mansion' && window.onguy.client.snap?.ph === 'alley', null, { timeout: 60000 });
+  console.log('left the clubhouse by thumb');
 
   // Walk to the coat with the stick: spawn is up and to the left of it.
   await frames(phone);
@@ -189,7 +205,7 @@ try {
   await shot(phone, '56-phone-snack');
   console.log('holding-a-snack layout', await layout(phone));
   await tapKey(phone, 'bite');
-  await phone.waitForFunction(() => window.onguy.game.eaten === 12, null, { timeout: 20000 });
+  await phone.waitForFunction(() => window.onguy.game.eaten === 8, null, { timeout: 20000 });
   await tapKey(phone, 'grabL');
   console.log('grabbed, fed and ate by touch');
 
@@ -206,8 +222,25 @@ try {
   await tapKey(phone, 'grabR');
   await phone.waitForFunction((id) => window.onguy.game.held.right === id, wallet, { timeout: 20000 });
   await tapKey(phone, 'pocket');
-  await phone.waitForFunction(() => window.onguy.game.stash >= 60, null, { timeout: 20000 });
+  await phone.waitForFunction(() => window.onguy.game.stash >= 38, null, { timeout: 20000 });
   console.log('pocketed a wallet by touch');
+
+  // A guest asks; a thumb picks the answer.
+  await set();
+  await phone.evaluate(async () => {
+    const { startTalk } = await import('/js/sim/npc.js');
+    const g = window.onguy.game;
+    const n = g.npcs.find((q) => q.kind === 'guest');
+    Object.assign(n, { x: -9.9 + 2.8, z: -2.9, path: [] });
+    startTalk(g, n, 'chat');
+  });
+  await phone.waitForSelector('#dialog:not([hidden])', { timeout: 30000 });
+  await frames(phone, 4);
+  await shot(phone, '58-phone-conversation');
+  console.log('conversation layout', await layout(phone));
+  await phone.locator('#dialog-options button').first().tap();
+  await phone.waitForFunction(() => !window.onguy.game.prompt, null, { timeout: 30000 });
+  console.log('answered by touch');
   await phone.context().close();
 
   // A phone joins a desktop host.
@@ -224,6 +257,8 @@ try {
   await guest.locator('#join').tap();
   await inGame(guest);
   await guest.evaluate(() => window.onguy.voice.setMuted(true));
+  await desk.evaluate(() => { window.onguy.game.campaign.venue = 'mansion'; window.onguy.game.startHeist(); });
+  await guest.waitForFunction(() => window.onguy.client.level.venue.id === 'mansion' && window.onguy.client.snap?.ph === 'alley', null, { timeout: 60000 });
   for (const p of [desk, guest]) {
     await p.waitForFunction(() => [...window.onguy.voice.links.values()].filter((l) => l.nodes?.panner).length === 1, null, { timeout: 30000 });
   }
@@ -238,6 +273,27 @@ try {
   await desk.waitForFunction(() => window.onguy.game.coat.length === 1, null, { timeout: 20000 });
   await shot(guest, '57-phone-guest-in-coat');
   console.log('a phone joined a desktop host and climbed into the coat');
+
+  // Crated, the phone can watch the host.
+  await tapKey(guest, 'bail');
+  await desk.waitForFunction(() => window.onguy.game.coat.length === 0, null, { timeout: 20000 });
+  await desk.evaluate(() => {
+    const g = window.onguy.game;
+    g.phase = 'party';
+    for (const n of g.npcs) Object.assign(n, { cooldown: 1e9 });
+    const id = [...g.players.keys()][1];
+    const guard = g.npcs.find((n) => n.kind === 'guard');
+    for (let i = 0; i < 2; i++) { g.players.get(id).stun = 0; g.swat(guard, id); }
+  });
+  await guest.locator('#spec-start').waitFor({ timeout: 30000 });
+  await guest.locator('#spec-start').tap();
+  await guest.waitForFunction(() => window.onguy.client.mode === 'spectate', null, { timeout: 30000 });
+  await frames(guest, 4);
+  await shot(guest, '59-phone-spectating');
+  console.log('spectating layout', await layout(guest));
+  await guest.locator('#spec-back').tap();
+  await guest.waitForFunction(() => !window.onguy.client.spectating);
+  console.log('a crated phone watched the others');
 } catch (err) {
   console.error('PHONE TEST FAILED:', err.message);
   process.exitCode = 1;

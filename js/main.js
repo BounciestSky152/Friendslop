@@ -6,7 +6,6 @@ import { Input } from './input.js';
 import { Client } from './client.js';
 import { hostRoom, joinRoom, soloRoom, enterPublic, probePublic, cleanCode, every, PUBLIC_SLOTS } from './net.js';
 import { CFG } from './config.js';
-import { VENUES } from './venues/index.js';
 import { cleanCampaign, newCampaign } from './progress.js';
 import { isTouch } from './device.js';
 import { TouchControls } from './touch.js';
@@ -36,7 +35,12 @@ const store = {
 
 const NAMES = ['Bandit', 'Trashley', 'Sir Rummage', 'Noodle', 'Waffles', 'Dumpster Dan', 'Pickles', 'Meatball'];
 // The security camera draws the scene twice, so phones start without it.
-const settings = { sensitivity: 1, volume: 0.8, music: 0.5, graphics: 'fancy', cam: !isTouch, ...store.get('settings', {}) };
+// Phones start a tier down: shadows and glow cost more than they are worth there.
+const saved = store.get('settings', {});
+const settings = { sensitivity: 1, volume: 0.8, music: 0.5, graphics: isTouch ? 'fancy' : 'best', cam: !isTouch, ...saved };
+// "Fancy" used to be the top setting, so anyone still on it moves up with it.
+if (!saved.v && settings.graphics === 'fancy' && !isTouch) settings.graphics = 'best';
+settings.v = 2;
 if (isTouch) document.body.classList.add('touch');
 const iPhone = /iPhone|iPad|iPod/.test(navigator.userAgent);
 $('ios-tip').hidden = !(iPhone && !navigator.standalone);
@@ -62,13 +66,10 @@ if (linked && linked <= PUBLIC_SLOTS) {
 // The crew's savings live in the host's browser.
 let campaign = cleanCampaign(store.get('campaign', null));
 const showCampaign = () => {
-  $('venue').value = campaign.venue;
   $('campaign').textContent = `Night ${campaign.night} · $${campaign.bank} in the crew stash`;
   $('reset').hidden = campaign.night === 1 && campaign.bank === 0;
 };
-$('venue').replaceChildren(...VENUES.map((v) => new Option(v.name, v.id)));
 showCampaign();
-$('venue').onchange = () => { campaign.venue = $('venue').value; store.set('campaign', campaign); };
 $('reset').onclick = () => {
   // Two clicks, so nobody wipes the savings by accident.
   if ($('reset').textContent !== 'really?') {
@@ -94,7 +95,7 @@ function drawRooms() {
       looking: 'knocking…',
       empty: 'Empty. Open it and see who turns up.',
       banned: 'The host removed you from this one.',
-    }[r.state] || `${r.name}’s party · ${r.players}/4 · ${r.venue} · night ${r.night}${r.phase === 'alley' ? '' : ' · already inside'}`;
+    }[r.state] || `${r.name}’s party · ${r.players}/4 · ${r.venue} · night ${r.night}${['alley', 'club'].includes(r.phase) ? '' : ' · already inside'}`;
     info.append(make('b', '', `Room ${r.slot}`), make('small', '', about));
     const join = button({ empty: 'Open', open: 'Join', full: 'Full', banned: 'No', looking: '…' }[r.state], () => play('public', r.slot));
     join.id = `room-${r.slot}`;
@@ -254,9 +255,9 @@ async function start({ session, audio, voice, name }) {
 
   let last = performance.now();
   const frame = (now) => {
-    const dt = Math.min(0.05, (now - last) / 1000);
+    const elapsed = (now - last) / 1000;
     last = now;
-    client.frame(dt);
+    client.frame(Math.min(0.05, elapsed), elapsed);
     requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);
@@ -275,7 +276,7 @@ async function runHost(session, name) {
     // Strangers play with a fresh stash: your own savings stay yours.
     save: open ? () => {} : (progress) => store.set('campaign', progress),
     hostId: session.id,
-  }, { campaign: open ? { ...newCampaign(), venue: campaign.venue } : campaign, open });
+  }, { campaign: open ? newCampaign() : campaign, open });
   session.on('join', (id, who) => game.addPlayer(id, who));
   session.on('leave', (id) => game.removePlayer(id));
   session.on('client-message', (id, msg) => game.handle(id, msg));
@@ -403,7 +404,6 @@ function wireMenus({ audio, voice, input, hud, session, canvas, client, touch })
       menu: () => { touch.update(null); pause(true); },
       mic: () => voice.setMuted(!voice.muted),
       chat: () => openChat(true),
-      shop: () => { if (client.snap?.ph === 'alley') client.openShop(null); },
     };
   }
   // Losing pointer lock (the browser eats that Esc) opens the pause menu.

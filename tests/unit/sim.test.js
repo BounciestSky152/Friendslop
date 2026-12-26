@@ -64,8 +64,9 @@ test('every hangout is reachable from the front door', () => {
 
 const makeGame = (names) => {
   const inbox = [];
-  const game = new HostGame(R, { send: (id, m) => inbox.push([id, m]), broadcast: (m) => inbox.push(['*', m]) }, { seed: 42 });
+  const game = new HostGame(R, { send: (id, m) => inbox.push([id, m]), broadcast: (m) => inbox.push(['*', m]) }, { seed: 42, campaign: { venue: 'mansion' } });
   names.forEach((n, i) => game.addPlayer(`p${i}`, n));
+  game.startHeist();
   return { game, inbox, events: (e) => inbox.filter(([, m]) => m.e === e) };
 };
 const step = (game, seconds) => { for (let i = 0; i < seconds * 60; i++) game.tick(1 / 60); };
@@ -115,7 +116,7 @@ test('an arm can grab loot and pocket it', () => {
   step(game, 1);
   assert.equal(game.held.right, loot.id);
   game.act(game.players.get('p0'), 'pocket');
-  assert.equal(game.stash, 60);
+  assert.equal(game.stash, 38);
   assert.equal(game.items.has(loot.id), false);
 });
 
@@ -133,7 +134,7 @@ test('feeding the head scores the snack', () => {
   game.handle('p0', { t: 'in', k: K.FEED, y: 0, p: 0, m: 0, a: [0, 1.1, 0.8] });
   step(game, 1.2);
   game.act(p, 'bite');
-  assert.equal(game.eaten, 15);
+  assert.equal(game.eaten, 10);
 });
 
 test('a paw can reach things lying flat on a table', () => {
@@ -179,7 +180,7 @@ test('a raccoon can carry loot in its mouth and stuff it in the coat', () => {
   assert.equal(p.mouthItem, wallet.id);
   scamper(game, 'p0', game.coatPos.x + 0.3, game.coatPos.z);
   game.act(p, 'use');
-  assert.equal(game.stash, 60);
+  assert.equal(game.stash, 38);
   assert.equal(p.mouthItem, null);
 });
 
@@ -200,6 +201,7 @@ test('walking the coat back out ends the round with the loot banked', () => {
   assert.equal(result.met, true);
   assert.equal(result.coatLoot, 400);
   game.handle('p0', { t: 'next' });
+  assert.equal(game.phase, 'club');
   assert.equal(game.night, 2);
 });
 
@@ -269,7 +271,7 @@ test('suspicion at 100 busts the party, and the round ends with results', () => 
   assert.equal(game.phase, 'results');
   assert.equal(events('results').length, 1);
   game.handle('p0', { t: 'next' });
-  assert.equal(game.phase, 'alley');
+  assert.equal(game.phase, 'club');
   assert.equal(game.night, 1);
 });
 

@@ -107,7 +107,7 @@ const TICK = {
     game.progress('piano', 1);
     if (f.notes % 10 === 0 && f.applause < 3) {
       f.applause++;
-      game.bonus += 25;
+      game.bonus += 15;
       game.calm(10);
       game.io.broadcast({ t: 'ev', e: 'applause', x: f.x, z: f.z });
     }
@@ -149,9 +149,9 @@ const TICK = {
     f.grace -= dt;
     if (swapped) {
       f.state = 'done';
-      game.bonus += 150;
+      game.bonus += 70;
       game.progress('idol', 1);
-      game.io.broadcast({ t: 'ev', e: 'toast', text: 'The smoothest swap in history. +$150' });
+      game.io.broadcast({ t: 'ev', e: 'toast', text: 'The smoothest swap in history. +$70' });
     } else if (f.grace <= 0) {
       f.state = 'done';
       alarm(game, 'the idol alarm', 45, f.x, f.z);
@@ -235,13 +235,13 @@ function payOut(game, f) {
   let win = 0;
   const any = () => Math.floor(game.random() * 4);
   const s = 1 + any();
-  if (roll < 0.04) { win = 300; f.reels = [0, 0, 0]; }
-  else if (roll < 0.15) { win = 60; f.reels = [s % 5 || 1, s % 5 || 1, s % 5 || 1]; }
-  else if (roll < 0.34) { win = 30; f.reels = [s, s, (s % 4) + 1]; }
+  if (roll < 0.04) { win = 150; f.reels = [0, 0, 0]; }
+  else if (roll < 0.15) { win = 40; f.reels = [s % 5 || 1, s % 5 || 1, s % 5 || 1]; }
+  else if (roll < 0.34) { win = 25; f.reels = [s, s, (s % 4) + 1]; }
   else f.reels = [s, (s % 4) + 1, ((s + 1) % 4) + 1];
   game.stash += win;
   game.io.broadcast({ t: 'ev', e: 'slotwin', x: f.x, z: f.z, win });
-  if (win >= 300) game.witness(16, 'hitting the jackpot');
+  if (win >= 150) game.witness(16, 'hitting the jackpot');
 }
 
 function tickRock(game, dt) {

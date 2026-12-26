@@ -26,7 +26,11 @@ const page = await context.newPage();
 page.on('pageerror', (e) => errors.push(e.message));
 page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 
-const shot = (name) => page.screenshot({ path: `${OUT}/${name}.png` });
+const shot = async (name) => {
+  const t = Date.now();
+  await page.screenshot({ path: `${OUT}/${name}.png`, timeout: 90000 });
+  if (process.env.TOUR_TIMING) console.log(name, Date.now() - t, 'ms', await page.evaluate(() => window.onguy?.client.quality || ''));
+};
 const frames = (n = 3) => page.evaluate((count) => new Promise((done) => {
   let left = count;
   const next = () => (--left <= 0 ? done() : requestAnimationFrame(next));
@@ -80,34 +84,77 @@ try {
   assert.match(await page.textContent('#campaign'), /Night 3 · \$5000/);
   await shot('20-menu');
   await page.click('#solo');
-  await venueNow('mansion');
-  await page.evaluate(() => window.onguy.voice.setMuted(true));
+  await venueNow('clubhouse');
+  await page.evaluate(() => {
+    const { game, voice } = window.onguy;
+    voice.setMuted(true);
+    Object.assign(game.campaign, { offers: ['spine', 'alibi', 'silver'], quests: ['snacks', 'slapstick', 'talker', 'greedy'] });
+    game.profile([...game.players.values()][0]).points = 6;
+    game.io.broadcast({ t: 'ev', e: 'campaign', campaign: game.publicCampaign(), by: 'test', label: '', bought: false });
+  });
+  await settle();
+  await shot('21-clubhouse');
 
-  // The black market, from the alley.
-  await page.evaluate(() => window.onguy.client.onKey('down', 'KeyB'));
-  await page.waitForSelector('#results:not([hidden])');
-  await shot('21-shop-upgrades');
+  // Walk up to each counter and do business.
+  const counter = async (x, z) => {
+    await page.evaluate(([px, pz]) => window.onguy.client.rac.place(px, 0, pz, [0, 0, 0]), [x, z]);
+    await settle(500);
+    await page.evaluate(() => window.onguy.client.onKey('down', 'KeyE'));
+    await page.waitForSelector('#results:not([hidden])');
+  };
+  await counter(-4.8, -3.8);
+  await shot('21b-bench');
   await page.click('#buy-upgrade-spine');
-  await page.click('#tab-gadgets');
-  await page.click('#buy-gadget-banana');
-  await page.click('#buy-gadget-mouse');
-  await page.click('#buy-gadget-stink');
-  await page.click('#tab-wardrobe');
+  await page.waitForSelector('#buy-upgrade-spine', { state: 'detached' });
+  await page.click('#close');
+
+  await counter(4.8, -3.8);
+  for (const id of ['banana', 'mouse', 'stink']) await page.click(`#buy-gadget-${id}`);
+  await page.waitForFunction(() => window.onguy.client.mine.pockets.length === 3);
+  await page.waitForSelector('#buy-gadget-banana', { state: 'detached' });
+  await shot('21c-market');
+  await page.click('#close');
+
+  await counter(4.6, 1.7);
+  await page.click('#buy-quest-snacks');
+  await page.click('#buy-flair-shades');
+  await page.waitForFunction(() => window.onguy.client.mine.quests.length === 1 && window.onguy.client.mine.worn === 'shades');
+  await shot('21d-quests');
+  await page.click('#close');
+
+  await counter(-5.0, 1.6);
   await page.click('#buy-hat-crown');
   await page.click('#buy-coat-pink');
   await settle(400);
-  await shot('22-shop-wardrobe');
+  await shot('22-wardrobe');
+  await page.click('#close');
   const campaign = await page.evaluate(() => JSON.parse(localStorage.getItem('onguy.campaign')));
   assert.equal(campaign.upgrades.spine, 1);
   assert.equal(campaign.hat, 'crown');
-  assert.equal(campaign.gadgets.banana, 3);
+  const [pockets] = Object.values(campaign.crew);
+  assert.deepEqual([pockets.pockets.length, pockets.worn, pockets.points], [3, 'shades', 3]);
   assert.ok(campaign.bank < 5000);
-  console.log('shop purchases saved, stash now', campaign.bank);
+  console.log('clubhouse purchases saved, stash now', campaign.bank);
+  await page.evaluate(() => window.onguy.client.rac.place(1, 0, 0.4, [0, 0, 0]));
+  await settle();
+  await shot('22b-own-raccoon');
+
+  // The gig is random; the tour asks nicely.
+  const depart = async (venue) => {
+    await page.evaluate((v) => {
+      window.onguy.game.campaign.venue = v;
+      window.onguy.client.rac.place(0, 0, 4.5, [0, 0, 0]);
+    }, venue);
+    await page.waitForFunction(() => {
+      const r = [...window.onguy.game.players.values()][0].rac;
+      return window.onguy.game.phase !== 'club' || Math.hypot(r.x, r.z - 4.5) < 1;
+    });
+    await page.evaluate(() => window.onguy.client.onKey('down', 'KeyE'));
+    await venueNow(venue);
+  };
 
   // ---- museum
-  await page.click('#gig-museum');
-  await page.click('#next');
-  await venueNow('museum');
+  await depart('museum');
   await climb();
   await settle();
   await shot('23-museum-door-new-outfit');
@@ -123,21 +170,16 @@ try {
   await shot('26-museum-lasers-idol');
 
   // ---- cruise (host jumps straight there by finishing the night)
-  const travel = async (venue) => {
+  const travel = async (venue, picture) => {
     await page.evaluate(() => window.onguy.game.finish('time'));
     await page.waitForSelector('#results:not([hidden])');
-    await page.click(`#gig-${venue}`);
+    if (picture) await shot(picture);
     await page.click('#next');
-    await venueNow(venue);
+    await venueNow('clubhouse');
+    await depart(venue);
     await climb();
   };
-  await page.evaluate(() => window.onguy.game.finish('time'));
-  await page.waitForSelector('#results:not([hidden])');
-  await shot('27-results');
-  await page.click('#gig-cruise');
-  await page.click('#next');
-  await venueNow('cruise');
-  await climb();
+  await travel('cruise', '27-results');
   await stand(1.5, 1.2, Math.PI / 4, -0.2);
   await shot('28-cruise-saloon');
   await page.evaluate(() => { window.onguy.game.rock.next = 0.1; });
@@ -191,9 +233,32 @@ try {
   await event('blackout', '35-power-cut', 1800);
   await page.evaluate(() => window.onguy.client.onKey('down', 'KeyZ'));
   await page.waitForFunction(() => window.onguy.game.gadgets.length === 1, null, { timeout: 15000 });
+  await page.waitForFunction(() => window.onguy.client.mine.pockets.length === 2);
   await stand(0, -0.9, 0, -0.75);
   await shot('36-banana');
   console.log('party games and gadgets shown');
+
+  // A guest asks something; the head picks a reply.
+  await stand(0, -0.9, 0, -0.1);
+  await page.evaluate(async () => {
+    const { startTalk } = await import('/js/sim/npc.js');
+    const g = window.onguy.game;
+    const n = g.npcs.find((q) => q.kind === 'guest');
+    Object.assign(n, { x: 0, z: -2.3, path: [] });
+    g.phase = 'party';
+    startTalk(g, n, 'chat');
+  });
+  await page.waitForSelector('#dialog:not([hidden])', { timeout: 30000 });
+  assert.equal(await page.locator('#dialog-options button').count(), 4);
+  await shot('37-conversation');
+  await page.click('#dialog-options button:nth-child(2)');
+  await page.waitForFunction(() => !window.onguy.game.prompt, null, { timeout: 30000 });
+  console.log('answered a guest in words');
+
+  // Hopping out of the coat.
+  await page.evaluate(() => window.onguy.client.onKey('down', 'KeyG'));
+  await page.waitForFunction(() => window.onguy.game.coat.length === 0, null, { timeout: 15000 });
+  console.log('hopped out of the guy');
 
   // Every message the host can send, fired at the screen once.
   const fired = await page.evaluate(() => {
@@ -210,10 +275,11 @@ try {
       { e: 'freed', name: 'me', ...at }, { e: 'toast', text: 'x' }, { e: 'party', id: 'photo' },
       { e: 'partyEnd', id: 'photo', ok: true }, { e: 'partyEnd', id: 'toast', ok: false }, { e: 'flash' },
       { e: 'cheers', ...at }, { e: 'slip', ...at }, { e: 'note', note: 3, ...at }, { e: 'applause', ...at },
-      { e: 'spin', ...at }, { e: 'slotwin', win: 300, ...at }, { e: 'slotwin', win: 0, ...at },
+      { e: 'spin', ...at }, { e: 'slotwin', win: 150, ...at }, { e: 'slotwin', win: 0, ...at },
       { e: 'wave', dir: 1 }, { e: 'alarm', ...at }, { e: 'vault', open: true, ...at }, { e: 'breaker', name: 'me', ...at },
-      { e: 'gadget', type: 'banana', name: 'me', inv: {}, ...at }, { e: 'gadget', type: 'stink', name: 'me', inv: {}, ...at },
+      { e: 'gadget', type: 'banana', name: 'me', ...at }, { e: 'gadget', type: 'stink', name: 'me', ...at },
       { e: 'campaign', campaign: client.campaign, by: 'me', label: 'x', bought: true },
+      { e: 'raid', taken: ['me'], hidden: [] }, { e: 'alibi' }, { e: 'quest', text: 'x', points: 2 },
       { e: 'fall', ...at },
     ];
     for (const m of events) client.onEvent({ t: 'ev', ...m });

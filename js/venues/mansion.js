@@ -73,7 +73,6 @@ export default {
     guards: [{ name: 'Big Gus', at: [7.5, -1], rounds: [[7.5, -1], [10, -6], [7, 4], [0, -3], [6, -10], [8.5, -1.2]] }],
     waiter: { name: 'Jeeves', at: [-6.5, -11], rounds: [[-6.5, -11], [-7.4, -3], [0, -3], [-7, 4], [7, 0], [-10, -15]] },
   },
-  talk: ['How do you know the Pembertons?', 'Did you try the shrimp?', 'What did you think of the opera?', 'My, what a big coat.'],
   dance: { minX: -2.6, maxX: 2.6, minZ: -5.6, maxZ: -0.6 },
   stations: [{ type: 'piano', x: -4.0, y: 0.92, z: -6.75 }],
   tasks: ['diamond', 'piano', 'dance'],

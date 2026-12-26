@@ -13,7 +13,7 @@ export function buildLevel(venueId, seed) {
   const venue = venueById(venueId);
   const random = rng(seed);
   const solids = [];
-  shell(solids);
+  if (!venue.den) shell(solids);
   venue.build(solids);
 
   const items = [];
@@ -31,5 +31,5 @@ export function buildLevel(venueId, seed) {
   }
   for (const [x, z] of venue.chairs) add('chair', x, z, 0);
 
-  return { venue, seed, solids, items, rooms: [ALLEY, ...venue.rooms] };
+  return { venue, seed, solids, items, rooms: venue.den ? venue.rooms : [ALLEY, ...venue.rooms] };
 }

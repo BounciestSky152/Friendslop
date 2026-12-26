@@ -41,7 +41,7 @@ export default {
     ['champagne', 10.6, -3, 0.95], ['champagne', 10.6, -5, 0.95], ['trophy', 10.7, -7.3, 0.95], ['wallet', 10.6, -6.1, 0.95],
     ['wallet', -11.0, -16.8, 0.55], ['necklace', -11.55, -12.2, 0.85], ['watch', -6.2, -16.8, 0.55], ['goldduck', -11.5, -11.7, 0.85],
     ['cake', 6.0, -17.45, 0.9], ['lobster', 7.4, -17.45, 0.9], ['cheese', 9.0, -17.45, 0.9], ['bottle', 10.4, -17.45, 0.9], ['bottle', 11.1, -11.8, 0.7],
-    ['ball', -2, 5, 0], ['ball', 4, 4, 0], ['trashcan', -7.3, 15, 0], ['trashcan', 8.6, 14.8, 0],
+    ['vase', 10.7, -2.4, 0.95], ['ball', -2, 5, 0], ['ball', 4, 4, 0], ['trashcan', -7.3, 15, 0], ['trashcan', 8.6, 14.8, 0],
   ],
   tables: [[-9.2, -0.8, ['punch', 'cupcake']], [-9.2, -7.4, ['champagne', 'watch']], [0.8, -0.8, ['punch', 'shrimp']], [0.8, -7.4, ['champagne', 'spoon']], [6.6, -1.2, ['punch', 'punch']]],
   chairs: [[-6.4, -2.9], [-5, -2.9], [-3.6, -2.9], [-6.4, -6.1], [-3.6, -6.1], [-10.4, 6.2], [-9, 6.2], [9.4, 6.2], [10.8, 6.2]],
@@ -55,7 +55,6 @@ export default {
     guards: [{ name: 'First Mate Mo', at: [0, -12], rounds: [[0, -12], [2, -15], [-1.5, -5], [8, -5], [0, 5], [-7, -12]] }],
     waiter: { name: 'Stewart', at: [6, -13], rounds: [[6, -13], [8, -5], [-1.5, -2], [-9.5, -4], [3, 5]] },
   },
-  talk: ['Are you feeling seasick?', 'Which deck are you on?', 'Have you seen the captain’s hat?', 'Lovely swell tonight.'],
   dance: null,
   stations: [
     { type: 'piano', x: 5.8, y: 0.92, z: -8.9 },

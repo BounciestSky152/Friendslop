@@ -12,6 +12,9 @@ export class Raccoon {
     this.yaw = 0;
     this.grounded = true;
     this.stun = 0;
+    this.coyote = 0; // still counts as on the ground just after stepping off
+    this.wanted = 0; // a jump pressed just before landing still happens
+    this.held = false;
   }
 
   place(x, y, z, [vx = 0, vy = 0, vz = 0] = []) {
@@ -25,7 +28,7 @@ export class Raccoon {
     return Math.hypot(this.vel.x, this.vel.z);
   }
 
-  update(dt, move, camYaw, solids, speedScale = 1) {
+  update(dt, move, camYaw, solids, speedScale = 1, boost = 1) {
     this.stun = Math.max(0, this.stun - dt);
     const controlled = this.stun === 0;
     let mx = 0;
@@ -38,13 +41,17 @@ export class Raccoon {
       const len = Math.hypot(mx, mz);
       if (len > 1) { mx /= len; mz /= len; }
     }
-    const top = (move.run ? R.run : R.walk) * speedScale;
+    const top = (move.run ? R.run : R.walk) * speedScale * boost;
     const grip = Math.min(1, dt * (controlled ? (this.grounded ? 16 : 5) : 0.8));
     this.vel.x += (mx * top - this.vel.x) * grip;
     this.vel.z += (mz * top - this.vel.z) * grip;
-    if (controlled && move.jump && this.grounded) {
-      this.vel.y = R.jump * (speedScale < 1 ? 0.6 : 1);
+    this.coyote = this.grounded ? 0.1 : this.coyote - dt;
+    this.wanted = move.jump && !this.held ? 0.12 : this.wanted - dt;
+    this.held = move.jump;
+    if (controlled && (move.jump || this.wanted > 0) && this.coyote > 0) {
+      this.vel.y = R.jump * (speedScale < 1 ? 0.6 : Math.sqrt(boost));
       this.grounded = false;
+      this.coyote = this.wanted = 0;
     }
     this.vel.y -= 17 * dt;
 

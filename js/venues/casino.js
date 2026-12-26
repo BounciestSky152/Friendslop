@@ -42,7 +42,7 @@ export default {
     ['watch', -8.4, -13.0, 0.85], ['chips', -7.0, -12.8, 0.85], ['chips', -7.6, -13.4, 0.85], ['wallet', 1.0, -16.4, 0.8],
     ['goldbar', 11.45, -16.2, 0.75], ['goldbar', 11.45, -14.6, 0.75], ['goldbar', 11.45, -13.0, 0.75], ['goldbar', 11.45, -11.4, 0.75],
     ['crown', 8, -13, 1.0], ['necklace', 11.0, 4.5, 0.5],
-    ['shrimp', 11.3, -10.4, 0.75], ['trashcan', -7.3, 15, 0], ['trashcan', 8.6, 14.8, 0],
+    ['shrimp', 11.3, -10.4, 0.75], ['vase', -11.3, 3.4, 0.95], ['statuette', 1.75, -16.4, 0.8], ['trashcan', -7.3, 15, 0], ['trashcan', 8.6, 14.8, 0],
   ],
   tables: [[-9, -2, ['punch', 'cupcake']], [2, -1, ['champagne', 'shrimp']], [9.4, -2.4, ['punch', 'cheese']], [8.6, 6.2, ['champagne', 'cupcake']], [-10.5, -10, ['bottle']]],
   chairs: [[-9.8, -13], [-5.6, -13], [-7.7, -11.3], [-7.7, -14.7], [3.0, -4.8], [-6, -5.4], [-3.2, -16.8]],
@@ -59,7 +59,6 @@ export default {
     ],
     waiter: { name: 'Dolores', at: [-9, 4], rounds: [[-9, 4], [-5, -5], [6, -5], [9, 4], [-10, -11]] },
   },
-  talk: ['Feeling lucky?', 'Red or black, big fella?', 'Are you counting cards?', 'You look like a high roller. A very high roller.'],
   dance: null,
   stations: [
     { type: 'slot', x: 5.0, y: 1.1, z: -7.22 }, { type: 'slot', x: 6.5, y: 1.1, z: -7.22 }, { type: 'slot', x: 8.0, y: 1.1, z: -7.22 },
@@ -67,7 +66,7 @@ export default {
     { type: 'camera', x: -11.7, z: 1.6, look: [-4, -4], sweep: 0.7, period: 9, range: 10 },
     { type: 'camera', x: 11.7, z: -0.5, look: [4, -5], sweep: 0.75, period: 11, range: 10 },
     { type: 'camera', x: 3.7, z: -8.4, look: [0, -13], sweep: 0.6, period: 7, range: 6 },
-    { type: 'breaker', x: -1.75, y: 0.5, z: -17.4 },
+    { type: 'breaker', x: -1.42, y: 0.5, z: -17.4 },
   ],
   tasks: ['slots', 'vault'],
 };

@@ -12,6 +12,32 @@ export function angleDiff(a, b) {
 }
 export const lerpAngle = (a, b, t) => a + angleDiff(a, b) * t;
 
+// Moves evenly from one network update to the next, rather than lurching at each
+// new one and coasting to a halt before the following one. `angles` are the
+// indexes that wrap around.
+export class Glide {
+  constructor(angles = []) {
+    this.angles = angles;
+    this.from = null;
+    this.to = null;
+    this.at = 0;
+    this.span = 0.05;
+  }
+
+  aim(values, now, span) {
+    this.from = this.sample(now) || values.slice();
+    this.to = values.slice();
+    this.at = now;
+    this.span = span;
+  }
+
+  sample(now) {
+    if (!this.to) return null;
+    const k = clamp((now - this.at) / this.span, 0, 1);
+    return this.to.map((v, i) => this.from[i] + (this.angles.includes(i) ? angleDiff(this.from[i], v) : v - this.from[i]) * k);
+  }
+}
+
 // Small seeded generator so every player builds the identical house.
 export function rng(seed) {
   let a = seed >>> 0;

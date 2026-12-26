@@ -5,21 +5,19 @@ import { findPath } from '../nav.js';
 import { angleDiff, dist2d } from '../util.js';
 import { forward } from './body.js';
 import { inStink, activeMouse } from './gadgets.js';
+import { pickDialog, dialogFor } from './dialog.js';
 
 const NAMES = [
   'Barnaby', 'Prudence', 'Chadwick', 'Mildred', 'Thaddeus', 'Gwendolyn', 'Percival',
   'Beatrix', 'Rupert', 'Clementine', 'Montgomery', 'Ingrid',
 ];
 
-const SMALL_TALK = [
-  'So, what do you do for work?', 'Have we met? You look… tall.', 'Lovely weather we are not having.',
-  'Do you smell… garbage?', 'You seem to have a lot of… hands.', 'Tell me about your childhood.',
-  'Are you wearing cologne? Or a dumpster?', 'What are your thoughts on the economy?',
-];
 const PLEASED = ['How delightful!', 'Fascinating. Truly.', 'Ha! Oh, you.', 'Well said, old sport.', 'I could not agree more.'];
-const OFFENDED = ['…Are you quite alright?', 'Hm. Strange man.', 'Rude.', 'Was it something I said?'];
+const OFFENDED = ['…Are you quite alright?', 'I beg your pardon?', 'Hm. Strange man.', 'Did you just say that?', 'Security…?'];
+const BORED = ['…Well. Rude.', 'Was it something I said?', 'Hello? Anybody in there?'];
 
-export const REPLIES = [
+// What the head mutters when nobody has asked anything.
+export const IDLE_REPLIES = [
   'Ah yes. Business.',
   'I am a normal adult man.',
   'The shrimp? Magnificent.',
@@ -32,7 +30,7 @@ export function createCast(venue, count, random) {
   const make = (id, kind, name, [x, z], extra) => ({
     id, kind, name, x, z, yaw: random() * Math.PI * 2,
     state: 'idle', t: random() * 4, path: [], goal: null, repath: 0, cooldown: 0,
-    chatCooldown: 8 + random() * 20, swat: 0, look: random.int(8), stuck: 0, ...extra,
+    chatCooldown: 8 + random() * 20, shakeCooldown: 0, swat: 0, look: random.int(8), stuck: 0, ...extra,
   });
   const { host, guards, waiter } = venue.cast;
   const cast = [make('host', 'host', host.name, host.at, { area: host.area, yaw: Math.PI })];
@@ -118,18 +116,28 @@ export function startTalk(game, n, kind) {
   game.talker = n.id;
 }
 
+// result: 'good', 'bad' (said something daft), 'silent' or 'gone'.
 export function endTalk(game, n, result) {
   if (game.talker === n.id) game.talker = null;
   game.prompt = null;
+  game.answer = '';
   n.chatCooldown = 30 + game.random() * 30;
   game.chatGap = 14;
   if (result === 'good') {
     game.say(n, n.talkKind === 'shake' ? 'What a firm handshake!' : game.random.pick(PLEASED));
-    game.calm(n.talkKind === 'shake' ? 20 : 12);
+    game.calm((n.talkKind === 'shake' ? 20 : 12) * game.mods.calm);
     game.conversationWon(n.talkKind);
   } else if (result === 'bad') {
     game.say(n, game.random.pick(OFFENDED));
+    game.suspect(18, 'a very strange answer', n);
+  } else if (result === 'silent') {
+    game.say(n, game.random.pick(BORED));
     game.suspect(12, 'awkward silence', n);
+  }
+  // Fumble a handshake you still need and the host will try again in a bit.
+  if (n.talkKind === 'shake' && result !== 'good' && game.tasks.some((t) => t.id === 'shake' && !t.done)) {
+    game.greeted = false;
+    n.shakeCooldown = 25;
   }
   rest(n, 2);
 }
@@ -156,13 +164,20 @@ function converse(game, n, dt) {
     walk(game, n, 2.1, dt);
     if (d < 1.8) {
       n.state = 'talk';
-      n.t = n.talkKind === 'shake' ? 14 : 9;
-      n.voiced = 0;
       n.path = [];
-      const text = n.talkKind === 'shake'
-        ? 'Welcome! Welcome! *holds out hand*'
-        : game.random.pick(game.random() < 0.5 ? game.level.venue.talk : SMALL_TALK);
-      game.prompt = { npc: n.id, kind: n.talkKind };
+      game.answer = '';
+      let text = 'Welcome! Welcome! *holds out hand*';
+      if (n.talkKind === 'shake') {
+        n.t = 14;
+        game.prompt = { npc: n.id, kind: 'shake' };
+      } else {
+        // Reading four answers takes a moment.
+        n.t = 14 + game.mods.replyTime;
+        const { id, options } = pickDialog(game.level.venue.id, game.random, game.lastTopic);
+        game.lastTopic = id;
+        game.prompt = { npc: n.id, kind: 'chat', topic: id, options };
+        text = dialogFor(id).q;
+      }
       game.say(n, text, n.t);
     } else if (n.t <= 0) {
       endTalk(game, n, 'gone');
@@ -170,17 +185,17 @@ function converse(game, n, dt) {
     return undefined;
   }
 
-  n.t -= dt;
+  // Making noises at them buys a little time, but you still have to pick.
+  n.t -= dt * (n.talkKind === 'chat' && game.headVoice() > 0.14 ? 0.5 : 1);
   face(n, guy.x, guy.z, dt);
-  if (d > 3.8) return endTalk(game, n, 'bad');
+  if (d > 3.8) return endTalk(game, n, 'silent');
   if (n.talkKind === 'shake') {
     const hand = shakeSpot(n);
     if (game.guyShaking(hand)) return endTalk(game, n, 'good');
-  } else {
-    if (game.headVoice() > 0.14) n.voiced += dt;
-    if (n.voiced > 0.7 || game.replied) return endTalk(game, n, 'good');
+  } else if (game.answer) {
+    return endTalk(game, n, game.answer);
   }
-  if (n.t <= 0) return endTalk(game, n, 'bad');
+  if (n.t <= 0) return endTalk(game, n, 'silent');
   return undefined;
 }
 
@@ -289,6 +304,7 @@ export function updateNpcs(game, dt) {
     n.cooldown -= dt;
     n.swat -= dt;
     n.chatCooldown -= dt;
+    n.shakeCooldown -= dt;
     if (distracted(game, n, dt)) continue;
 
     if (n.state !== 'chase') {
@@ -319,7 +335,7 @@ export function updateNpcs(game, dt) {
       (n.kind === 'guest' || n.kind === 'host') && guy.z < 7.6
     ) {
       const d = dist2d(n.x, n.z, guy.x, guy.z);
-      if (n.kind === 'host' && !game.greeted && d < 6 && guy.z > 1.5) {
+      if (n.kind === 'host' && !game.greeted && n.shakeCooldown <= 0 && d < 6 && guy.z > 1.5) {
         game.greeted = true;
         startTalk(game, n, 'shake');
       } else if (game.chatGap <= 0 && n.chatCooldown <= 0 && d < 5 && npcSees(game, n, { x: guy.x, y: 1.6, z: guy.z })) {

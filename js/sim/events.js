@@ -4,7 +4,7 @@ import { handWorld, leanAmount, SIDES } from './body.js';
 import { interrupt } from './npc.js';
 
 const POOL = Object.keys(EVENTS);
-const DRINKS = ['punch', 'champagne', 'bottle'];
+export const DRINKS = ['punch', 'champagne', 'bottle'];
 
 export function resetEvents(game) {
   game.event = null;
@@ -32,9 +32,10 @@ function end(game, ok, blame) {
   game.event = null;
   if (id !== 'blackout') {
     if (ok) {
-      game.bonus += TASK_BONUS - 10;
+      game.bonus += Math.round((TASK_BONUS - 10) * game.mods.showbiz);
       game.calm(18);
       game.progress(id, 1);
+      game.track('party', 1);
     } else if (blame) {
       game.suspect(14, blame);
     }

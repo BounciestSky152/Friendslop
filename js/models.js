@@ -89,6 +89,7 @@ function merge(meshes, matrixOf, material) {
   out.setIndex(index);
   const mesh = new THREE.Mesh(out, material);
   mesh.userData.baked = true;
+  mesh.castShadow = mesh.receiveShadow = true;
   return mesh;
 }
 
@@ -119,12 +120,13 @@ export function bake(node, { ink = 'thin', rim = false } = {}) {
 }
 
 // Merge a whole static tree in world space.
-export function bakeStatic(root, { ink = null } = {}) {
+export function bakeStatic(root, { ink = null, casts = false } = {}) {
   root.updateMatrixWorld(true);
   const loose = [];
   root.traverse((o) => { if (o.isMesh && !o.userData.keep) loose.push(o); });
   for (const [material, list] of batches(loose, PAINT)) {
     const merged = merge(list, (m) => m.matrixWorld, material);
+    merged.castShadow = casts; // walls only catch: a room is not a cave
     list.forEach((m) => m.removeFromParent());
     root.add(merged);
     if (material === PAINT && ink) outline(merged, ink);
@@ -182,7 +184,69 @@ export function curlTail(tail, time, lift = 1, spacing = 0.062) {
   });
 }
 
-export function makeRaccoon(color) {
+// Quest-point finery, plus the Quest Raccoon's own hat.
+function wear(body, head, flair) {
+  const gold = 0xffc93c;
+  switch (flair) {
+    case 'shades':
+      for (const s of [-1, 1]) box(head, 0x14101c, [s * 0.068, 0.028, -0.222], [0.1, 0.055, 0.016]);
+      box(head, 0x14101c, [0, 0.045, -0.222], [0.05, 0.012, 0.012]);
+      for (const s of [-1, 1]) box(head, 0x8fd8ff, [s * 0.082, 0.042, -0.232], [0.03, 0.01, 0.004]);
+      break;
+    case 'bow':
+      for (const s of [-1, 1]) cone(body, 0xe63956, [s * 0.05, 0.33, -0.34], 0.045, 0.09).rotation.z = s * Math.PI / 2;
+      ball(body, 0x9b1f36, [0, 0.33, -0.345], 0.022);
+      break;
+    case 'cap':
+      ball(head, 0x2f7fd6, [0, 0.12, 0.01], 0.135, [1, 0.62, 1]);
+      box(head, 0x1b4f9c, [0, 0.12, 0.17], [0.15, 0.02, 0.13]).rotation.x = -0.15;
+      ball(head, gold, [0, 0.205, 0.01], 0.016);
+      break;
+    case 'chain':
+      for (let i = 0; i < 12; i++) {
+        const a = (i / 12) * Math.PI * 2;
+        ball(body, gold, [Math.sin(a) * 0.125, 0.315 - Math.max(0, Math.cos(a)) * 0.075, -0.19 - Math.cos(a) * 0.12], 0.022);
+      }
+      tube(body, gold, [0, 0.19, -0.325], 0.048, 0.014).rotation.x = Math.PI / 2;
+      break;
+    case 'flowers':
+      for (let i = 0; i < 9; i++) {
+        const a = (i / 9) * Math.PI * 2;
+        const at = [Math.sin(a) * 0.12, 0.145 + Math.cos(a) * 0.012, Math.cos(a) * 0.11];
+        ball(head, [0xff5d8f, 0xffd23f, 0x9d7bff, 0xffffff][i % 4], at, 0.036, [1, 0.7, 1]);
+      }
+      break;
+    case 'wings':
+      for (const s of [-1, 1]) {
+        ball(body, 0xe8f6ff, [s * 0.2, 0.48, 0.1], 0.14, [0.9, 1.15, 0.12]).rotation.set(0.35, s * 0.5, -s * 0.6);
+        ball(body, 0xc9e8ff, [s * 0.17, 0.33, 0.14], 0.09, [0.9, 1, 0.12]).rotation.set(0.35, s * 0.5, -s * 1.2);
+      }
+      break;
+    case 'halo': {
+      const halo = ring(head, gold, [0, 0.31, 0.02], 0.11);
+      halo.material = flat(0xffe98a);
+      break;
+    }
+    case 'royal':
+      tube(head, gold, [0, 0.165, 0], 0.085, 0.05);
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2;
+        cone(head, gold, [Math.sin(a) * 0.075, 0.215, Math.cos(a) * 0.075], 0.022, 0.06);
+      }
+      ball(head, 0xe63956, [0, 0.168, -0.087], 0.018);
+      break;
+    case 'wizard':
+      tube(head, 0x4a2a8a, [0, 0.14, 0.01], 0.17, 0.02);
+      cone(head, 0x6a3fc0, [0, 0.31, 0.03], 0.11, 0.34).rotation.x = 0.16;
+      for (const [x, y, z] of [[0.05, 0.22, -0.07], [-0.04, 0.33, -0.03], [0.02, 0.4, 0.05]]) ball(head, gold, [x, y, z], 0.016);
+      ring(head, gold, [0.072, 0.028, -0.215], 0.05, false);
+      cone(head, 0xe4e2dc, [0, -0.19, -0.14], 0.08, 0.2).rotation.x = Math.PI + 0.25;
+      break;
+    default:
+  }
+}
+
+export function makeRaccoon(color, flair = '') {
   const root = new THREE.Group();
   const body = group(root);
   ball(body, FUR, [0, 0.25, 0.02], 0.2, [1, 0.92, 1.45]);
@@ -190,6 +254,7 @@ export function makeRaccoon(color) {
   const head = raccoonHead(body);
   head.position.set(0, 0.445, -0.235);
   head.scale.setScalar(1.12);
+  wear(body, head, flair);
   const scarf = ring(body, color, [0, 0.34, -0.2], 0.12);
   scarf.rotation.x = Math.PI / 2 - 0.5;
   box(body, color, [0.08, 0.26, -0.29], [0.06, 0.14, 0.02]);

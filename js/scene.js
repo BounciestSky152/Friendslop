@@ -1,6 +1,7 @@
 // The venues: walls, floors, furniture, decorations, sky and lights.
 import * as THREE from '../vendor/three.module.js';
 import { CRATE, WALL_H } from './level.js';
+import { signsFor, BOARD } from './signs.js';
 import { box, tube, ball, cone, bake, bakeStatic, stretch, flat } from './models.js';
 import { mat, toon, glow, canvasTexture, FONT } from './look.js';
 import { rng } from './util.js';
@@ -10,8 +11,12 @@ const shade = (n, k) => new THREE.Color(n).multiplyScalar(k).getHex();
 const smooth = (t) => { const k = Math.max(0, Math.min(1, t)); return k * k * (3 - 2 * k); };
 
 const glowing = new Map();
-const lit = (color) => {
-  if (!glowing.has(color)) glowing.set(color, flat(color));
+export const lit = (color) => {
+  if (!glowing.has(color)) {
+    const m = flat(color);
+    m.color.multiplyScalar(1.9);
+    glowing.set(color, m);
+  }
   return glowing.get(color);
 };
 
@@ -58,7 +63,7 @@ const once = (key, make) => {
   return cache.get(key);
 };
 
-function floorTexture(room) {
+export function floorTexture(room) {
   return once(`floor-${room.floor}-${room.style}`, () => canvasTexture(256, 256, (g) => {
     const random = rng(room.floor + 7);
     const tone = (k) => hex(shade(room.floor, k));
@@ -257,13 +262,17 @@ export function textSprite(lines, { width = 512, height = 160, bg = '#2a1330', f
   });
 }
 
-function sign(parent, lines, [x, y, z], w, h, rotY = 0, opts) {
-  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: textSprite(lines, opts) }));
-  m.position.set(x, y, z);
-  m.rotation.y = rotY;
-  m.userData.keep = true;
-  parent.add(m);
-  return m;
+export function hang(parent, { lines, at: [x, y, z], w, h, rotY = 0, opts }) {
+  const g = new THREE.Group();
+  g.position.set(x, y, z);
+  g.rotation.y = rotY;
+  box(g, 0x3a2418, [0, 0, 0], [w + 0.07, h + 0.07, BOARD * 0.8]);
+  const face = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: textSprite(lines, opts) }));
+  face.position.z = BOARD / 2 + 0.001;
+  face.userData.keep = true;
+  g.add(face);
+  parent.add(g);
+  return face;
 }
 
 const PICTURES = [0x3f6f8f, 0x8f5a3f, 0x5b7a4a, 0x7a4a72, 0x9a7a35];
@@ -359,12 +368,10 @@ function furniture(root, s) {
       box(root, 0x2f6b4f, [x, h / 2, z], [w, h, d]);
       box(root, 0x1f4a36, [x, h + 0.06, z - 0.15], [w + 0.1, 0.1, d * 0.8]).rotation.x = -0.12;
       for (const k of [-0.45, 0, 0.45]) box(root, 0x265a42, [x + k, h / 2, s.z1 + 0.012], [0.07, h - 0.16, 0.02]);
-      sign(root, ['SNACKS'], [x + w / 2 + 0.01, h / 2, z], 0.9, 0.3, Math.PI / 2, { bg: '#2f6b4f', fg: '#e8f5d0', size: 90 });
       break;
     case 'trex':
       box(root, 0x6b6f7a, [x, h / 2, z], [w, h, d]);
       box(root, 0xb9a26a, [x, h - 0.02, z], [w + 0.08, 0.05, d + 0.08]);
-      sign(root, ['PLEASE DO NOT TOUCH'], [x, h / 2, s.z1 + 0.015], 1.5, 0.24, 0, { height: 90, size: 40 });
       break;
     case 'bench':
       box(root, 0x6b3b3b, [x, h - 0.06, z], [w, 0.12, d]);
@@ -380,7 +387,6 @@ function furniture(root, s) {
       box(root, 0xe8e4f0, [x, h / 2, z], [w * 0.75, h - 0.1, d * 0.75]);
       box(root, s.kind === 'idolstand' ? 0xd9a93c : 0x9a96a6, [x, h - 0.04, z], [w, 0.08, d]);
       box(root, 0x9a96a6, [x, 0.05, z], [w, 0.1, d]);
-      if (s.kind === 'idolstand') sign(root, ['DO NOT REMOVE', 'PRESSURE PLATE'], [x, h * 0.55, s.z1 - d * 0.11], 0.5, 0.24, 0, { height: 240, size: 52 });
       break;
     case 'bar':
       box(root, 0x4a2f1c, [x, (h - 0.08) / 2, z], [w, h - 0.08, d]);
@@ -449,7 +455,6 @@ const DECOR = {
     painting(root, 3.4, 1.9, -7.85, 0, 3);
     painting(root, 5.15, 1.9, 0, Math.PI / 2, 2);
     painting(root, -5.15, 1.9, 0, -Math.PI / 2, 4);
-    sign(root, ['DANCE', '(anything goes)'], [0, 2.75, -7.86], 2.4, 0.75, 0, { bg: '#2a1330', size: 52 });
   },
   museum(root) {
     for (const [x, z, r, i] of [[11.85, -4, -Math.PI / 2, 0], [11.85, 0, -Math.PI / 2, 2], [8.5, -5.85, 0, 4], [-4.85, 0, Math.PI / 2, 1], [4.85, -9, -Math.PI / 2, 3]]) painting(root, x, 2.0, z, r, i);
@@ -462,9 +467,6 @@ const DECOR = {
       tube(root, 0xd9a93c, [x, 0.45, z], 0.035, 0.9);
       ball(root, 0xd9a93c, [x, 0.93, z], 0.06);
     }
-    sign(root, ['EGYPT', 'mostly mummies'], [-8.5, 2.95, 2.14], 1.8, 0.6, 0, { size: 46 });
-    sign(root, ['GEMS & IDOLS'], [8.5, 2.95, -5.86], 1.8, 0.45, 0, { size: 52 });
-    sign(root, ['CAFÉ'], [0, 2.95, -11.86], 1.2, 0.45, 0, { size: 60 });
   },
   cruise(root) {
     for (let x = -10; x <= 10; x += 4) porthole(root, null, [x, -17.86, 0]);
@@ -477,12 +479,8 @@ const DECOR = {
       tube(root, 0xc0293c, [x, 5, -6], 1, 3);
       tube(root, 0x17171c, [x, 6.6, -6], 1.05, 0.4);
     }
-    sign(root, ['BRIDGE', 'crew only'], [0, 2.95, -9.86], 1.6, 0.55, 0, { size: 46, bg: '#1b2f5c' });
   },
   casino(root) {
-    for (const [x, z] of [[-9, -7.86], [-3, -7.86], [10, -7.86]]) sign(root, ['★ JACKPOT ★'], [x, 2.6, z], 2.0, 0.55, 0, { bg: '#3a0d4a', size: 56 });
-    sign(root, ['THE VAULT', 'two buttons, one door'], [3.86, 2.95, -13], 2.2, 0.6, -Math.PI / 2, { bg: '#17171c', size: 44 });
-    sign(root, ['SLOTS $20'], [6.5, 2.5, -7.82], 2.6, 0.45, 0, { bg: '#c0293c', size: 60 });
     for (let i = 0; i < 40; i++) {
       const bulb = ball(root, 0xffd23f, [-11.5 + i * 0.59, 3.12, 1.82], 0.05);
       bulb.material = lit(i % 2 ? 0xfff2c0 : 0xff6ad5);
@@ -560,7 +558,6 @@ function buildStations(scene, level) {
         parts.buttons.push(cap);
         const post = z - 0.6;
         tube(scene, 0x2b2a33, [x, 0.5, post], 0.03, 1);
-        sign(scene, ['VAULT BUTTON', 'must stay pressed'], [x, 1.2, post + 0.04], 0.9, 0.42, 0, { height: 240, size: 52, bg: '#17171c' });
       }
       const solid = level.solids.find((q) => q.kind === 'vaultdoor');
       const door = new THREE.Group();
@@ -573,7 +570,6 @@ function buildStations(scene, level) {
     } else if (s.type === 'breaker') {
       box(scene, 0x6b6f7a, [s.x, 0.6, s.z - 0.38], [0.6, 0.8, 0.14]);
       box(scene, 0xffc62e, [s.x, 0.66, s.z - 0.29], [0.09, 0.3, 0.07]);
-      sign(scene, ['CAMERAS', 'press E'], [s.x, 1.25, s.z - 0.3], 0.7, 0.34, 0, { height: 240, size: 62, bg: '#17171c' });
     }
   }
   return parts;
@@ -786,7 +782,7 @@ function porthole(root, glows, [x, z, facing]) {
   root.add(g);
 }
 
-function rug(root, [x, z, w, d, base, trim]) {
+export function rug(root, [x, z, w, d, base, trim]) {
   const map = once(`rug-${base}-${trim}-${w}-${d}`, () => canvasTexture(256, 256, (g) => {
     g.fillStyle = base;
     g.fillRect(0, 0, 256, 256);
@@ -817,11 +813,12 @@ function rug(root, [x, z, w, d, base, trim]) {
   m.rotation.x = -Math.PI / 2;
   m.position.set(x, 0.0085, z);
   m.userData.keep = true;
+  m.receiveShadow = true;
   root.add(m);
 }
 
 // A sagging string of party bulbs between two points.
-function fairyLights(root, [x0, z0, x1, z1]) {
+export function fairyLights(root, [x0, z0, x1, z1]) {
   const length = Math.hypot(x1 - x0, z1 - z0);
   const spans = Math.max(1, Math.round(length / 2.4));
   const at = (t) => {
@@ -861,7 +858,7 @@ function balloons(root, [x, z], i) {
   box(root, 0xd9a93c, [x, 0.05, z], [0.14, 0.1, 0.14]);
 }
 
-function plant(root, [x, z], i) {
+export function plant(root, [x, z], i) {
   const random = rng(i * 31 + 5);
   tube(root, 0xb8623e, [x, 0.2, z], 0.2, 0.4);
   tube(root, 0xd9774e, [x, 0.42, z], 0.24, 0.07);
@@ -875,7 +872,7 @@ function plant(root, [x, z], i) {
 }
 
 // ------------------------------------------------------------------ outdoors
-function sky(root, color) {
+export function sky(root, color) {
   const geometry = new THREE.SphereGeometry(70, 32, 20);
   const p = geometry.attributes.position;
   const horizon = new THREE.Color(color).lerp(new THREE.Color(0x8a4f9e), 0.55);
@@ -924,7 +921,7 @@ function sky(root, color) {
 }
 
 // Lit-up buildings beyond the fence, and pines around the lawn.
-function town(root) {
+export function town(root) {
   const windows = once('skyline', () => canvasTexture(128, 256, (g) => {
     const random = rng(5);
     g.fillStyle = '#1d1a3c';
@@ -984,6 +981,30 @@ function ocean(root) {
   return map;
 }
 
+// A soft, nearly overhead light whose shadows ground everything. It tags along
+// with whoever is looking, so a small shadow map stays sharp.
+export const KEY_OFFSET = new THREE.Vector3(3.5, 14, 5);
+export function keyLight(color = 0xe6e2ff, power = 2.3) {
+  const light = new THREE.DirectionalLight(color, power);
+  light.position.copy(KEY_OFFSET);
+  light.shadow.mapSize.set(1536, 1536);
+  Object.assign(light.shadow.camera, { left: -9, right: 9, top: 9, bottom: -9, near: 4, far: 30 });
+  light.shadow.bias = -0.0006;
+  light.shadow.normalBias = 0.025;
+  light.shadow.radius = 3;
+  return light;
+}
+
+export function followShadows(light, x, z) {
+  // Move in texel steps so shadow edges don't shimmer.
+  const step = 18 / 1536;
+  const sx = Math.round(x / step) * step;
+  const sz = Math.round(z / step) * step;
+  light.target.position.set(sx, 0, sz);
+  light.position.copy(light.target.position).add(KEY_OFFSET);
+  light.target.updateMatrixWorld();
+}
+
 export function buildScene(level) {
   const { venue } = level;
   const theme = venue.theme;
@@ -1005,6 +1026,8 @@ export function buildScene(level) {
     const floor = new THREE.Mesh(new THREE.PlaneGeometry(w, d), toon({ map }));
     floor.rotation.x = -Math.PI / 2;
     floor.position.set((room.minX + room.maxX) / 2, 0, (room.minZ + room.maxZ) / 2);
+    floor.receiveShadow = true;
+    floor.userData.keep = true;
     shell.add(floor);
     if (!room.outdoor) {
       // Single-sided, so cameras above the ceiling can peek in like a dollhouse.
@@ -1111,7 +1134,7 @@ export function buildScene(level) {
   }
 
   // Front of the house.
-  sign(props, venue.sign, [0, 2.95, 8.14], 2.9, 0.9, 0, { width: 640, size: venue.sign[0].length > 22 ? 36 : 46 });
+  for (const spec of signsFor(venue)) hang(props, spec);
   for (const s of [-1, 1]) {
     box(props, 0x3a2a1a, [s * 1.27, 1.3, 8], [0.16, 2.6, 0.36]);
     ball(props, 0xffe9a8, [s * 1.7, 2.2, 8.24], 0.11).material = lit(0xffe9a8);
@@ -1132,8 +1155,6 @@ export function buildScene(level) {
   }
   box(props, 0xa82f45, [0, 0.008, 9.4], [2.2, 0.016, 2.8]);
   for (const s of [-1, 1]) box(props, 0xe8c25a, [s * 1.02, 0.018, 9.4], [0.08, 0.008, 2.8]);
-  sign(props, ['EXIT: the alley', 'walk the coat out to leave'], [-9.86, 1.7, 11], 2.6, 0.8, Math.PI / 2, { bg: '#1c2a22', fg: '#d8ffd0', size: 40 });
-  sign(props, ['HOW TO BE A MAN', '1. Everyone get in the coat', '2. Go inside', '3. Act natural'], [9.86, 1.55, 12], 2.6, 1.5, -Math.PI / 2, { width: 640, height: 370, bg: '#f4efe6', fg: '#3a2a1a', size: 40 });
   // Streetlamp.
   tube(props, 0x22222a, [-7, 1.7, 9.2], 0.07, 3.4);
   tube(props, 0x22222a, [-7, 0.1, 9.2], 0.17, 0.2);
@@ -1152,7 +1173,6 @@ export function buildScene(level) {
     tube(crate, 0x8b8f99, [i * 0.1, 0.37, -0.37], 0.012, 0.66);
     tube(crate, 0x8b8f99, [i * 0.1, 0.37, 0.37], 0.012, 0.66);
   }
-  sign(crate, ['ANIMAL CONTROL'], [0, 0.92, -0.38], 0.85, 0.2, Math.PI, { height: 120, size: 50 });
   props.add(crate);
 
   // Chandeliers and a fixed set of lamps (constant count, so no shader hitches).
@@ -1169,27 +1189,27 @@ export function buildScene(level) {
     halo.position.set(cx, WALL_H - 0.55, cz);
     glows.add(halo);
   }
-  const lights = [new THREE.HemisphereLight(0xfff0dc, 0x3f2668, 0.92)];
+  const lights = [new THREE.HemisphereLight(0xfff0dc, 0x3f2668, 0.66)];
   for (const [x, y, z, color, power] of theme.lamps) {
-    const l = new THREE.PointLight(color, power * 1.55, 12, 1.55);
+    const l = new THREE.PointLight(color, power * 1.15, 12, 1.55);
     l.position.set(x, y, z);
     lights.push(l);
   }
-  const moonlight = new THREE.DirectionalLight(0xa8bcff, 0.85);
-  moonlight.position.set(10, 16, 18);
-  lights.push(moonlight);
+  const key = keyLight();
+  lights.push(key);
   for (const l of lights) {
     l.userData.power = l.intensity;
     scene.add(l);
   }
 
   bakeStatic(shell);
-  bakeStatic(props, { ink: 'thin' });
+  bakeStatic(props, { ink: 'thin', casts: true });
   const parts = buildStations(scene, level);
   parts.glows = glows;
   // Small signs of life: rolling water.
   const animate = (time) => {
     if (waves) waves.offset.set(Math.sin(time * 0.35) * 0.12, time * 0.05);
   };
-  return { scene, tiles, lights, parts, animate };
+  scene.add(key.target);
+  return { scene, tiles, lights, parts, animate, key };
 }

@@ -78,6 +78,23 @@ const grabItem = async (page, host, side, id) => {
     throw err;
   }
 };
+// Everybody into the getaway pipe: the crew leaves together.
+const depart = async (host, players, venue) => {
+  await host.evaluate((v) => { window.onguy.game.campaign.venue = v; }, venue);
+  for (const p of players) await p.evaluate(() => window.onguy.client.rac.place(0, 0, 4.5, [0, 0, 0]));
+  for (const p of players) {
+    await p.waitForFunction(
+      (v) => window.onguy.client.level?.venue.id === v && window.onguy.client.snap?.ph === 'alley', venue, { timeout: 90000 },
+    );
+  }
+};
+// Walk up to a counter in the clubhouse and press E.
+const counter = async (page, x, z) => {
+  await page.evaluate(([px, pz]) => window.onguy.client.rac.place(px, 0, pz, [0, 0, 0]), [x, z]);
+  await frames(page, 4);
+  await page.evaluate(() => window.onguy.client.onKey('down', 'KeyE'));
+  await page.waitForSelector('#results:not([hidden])');
+};
 const tap = async (page, key, ms = 90) => {
   await page.keyboard.down(key);
   await sleep(ms);
@@ -104,7 +121,7 @@ try {
   const all = [host, ...guests];
   for (const p of all) await mute(p);
   await sleep(1500);
-  await shot(guests[0], '02-alley-raccoon');
+  await shot(guests[0], '02-clubhouse');
 
   // Voice: everyone should have a connected audio graph to the other three.
   for (const p of all) {
@@ -114,6 +131,23 @@ try {
     );
   }
   console.log('voice mesh connected');
+
+  // A guest buys a banana for their own pockets, out of the crew's money.
+  await host.evaluate(() => {
+    const g = window.onguy.game;
+    g.campaign.bank = 500;
+    g.io.broadcast({ t: 'ev', e: 'campaign', campaign: g.publicCampaign(), by: 'test', label: '', bought: false });
+  });
+  await counter(guests[0], 4.8, -3.8);
+  await guests[0].click('#buy-gadget-banana');
+  await guests[0].waitForFunction(() => window.onguy.client.mine.pockets.length === 1);
+  await guests[0].click('#close');
+  assert.equal(await guests[1].evaluate(() => window.onguy.client.mine.pockets.length), 0, 'pockets are personal');
+  await guests[1].waitForFunction(() => window.onguy.client.campaign.bank === 460);
+  console.log('a guest bought their own banana');
+
+  await depart(host, all, 'mansion');
+  console.log('piled into the pipe; the heist is on');
 
   // Scamper to the coat and climb in, in order.
   for (const [i, p] of all.entries()) {
@@ -190,10 +224,10 @@ try {
   await all[3].waitForFunction(() => document.getElementById('warnings').textContent.includes('SNACK'), null, { timeout: 8000 });
   await shot(all[3], '09b-snack-incoming');
   await press(all[3], 'KeyE');
-  await host.waitForFunction(() => window.onguy.game.eaten === 12, null, { timeout: 8000 });
+  await host.waitForFunction(() => window.onguy.game.eaten === 8, null, { timeout: 8000 });
   await all[1].keyboard.up('f');
   await press(all[1], 'Mouse0', 'up');
-  console.log('head ate it (+$12)');
+  console.log('head ate it (+$8)');
 
   // The other arm pockets a wallet.
   await stand();
@@ -207,9 +241,9 @@ try {
   await sleep(800);
   await grabItem(all[2], host, 'right', wallet);
   await press(all[2], 'KeyF');
-  await host.waitForFunction(() => window.onguy.game.stash >= 60, null, { timeout: 8000 });
+  await host.waitForFunction(() => window.onguy.game.stash >= 38, null, { timeout: 8000 });
   await press(all[2], 'Mouse0', 'up');
-  console.log('right arm pocketed a wallet (+$60)');
+  console.log('right arm pocketed a wallet (+$38)');
 
   // Small talk: a guest asks, the head answers.
   await stand();
@@ -221,12 +255,19 @@ try {
     if (g.talker) g.talker = null;
     startTalk(g, n, 'chat');
   });
-  await all[3].waitForSelector('#prompt:not([hidden])', { timeout: 10000 });
-  await sleep(400);
+  await all[3].waitForSelector('#dialog:not([hidden])', { timeout: 10000 });
+  await all[1].waitForSelector('#dialog:not([hidden])', { timeout: 10000 });
+  assert.equal(await all[3].locator('#dialog-options button:not([disabled])').count(), 4, 'the head chooses');
+  assert.equal(await all[1].locator('#dialog-options button:not([disabled])').count(), 0, 'the arms can only watch');
   await shot(all[3], '09c-small-talk');
   await press(all[3], 'Digit1');
   await host.waitForFunction(() => !window.onguy.game.prompt, null, { timeout: 8000 });
-  console.log('survived a conversation');
+  console.log('the head answered a guest');
+
+  // One raccoon climbs back out of the coat on purpose.
+  await press(all[2], 'KeyG');
+  await host.waitForFunction(() => window.onguy.game.coat.length === 3, null, { timeout: 8000 });
+  console.log('hopped out of the coat');
 
   // Knock it over and check everyone spills out.
   await host.evaluate(() => { const g = window.onguy.game; if (g.guy) { g.guy.age = 5; g.guy.lx = 1; } });
@@ -238,40 +279,66 @@ try {
   await sleep(1500);
   await shot(all[1], '11-raccoon-inside');
 
-  // Bust everyone and run out the clock.
+  // One raccoon gets crated, and watches the others from there. (Calm the room
+  // first: four loose raccoons can bust the party while software GL draws.)
   await host.evaluate(() => {
     const g = window.onguy.game;
-    g.campaign.bank = 1000; // something to fight over afterwards
+    Object.assign(g, { phase: 'party', busted: false, susp: 0 });
+    for (const n of g.npcs) Object.assign(n, { cooldown: 1e9, state: 'idle', path: [] });
+    const guard = g.npcs.find((n) => n.kind === 'guard');
+    const id = [...g.players.keys()][2];
+    const p = g.players.get(id);
+    for (let i = 0; i < 2; i++) { p.stun = 0; g.swat(guard, id); }
+  });
+  await all[2].waitForSelector('#spectate:not([hidden])', { timeout: 30000 });
+  await press(all[2], 'KeyE');
+  await all[2].waitForFunction(() => window.onguy.client.mode === 'spectate', null, { timeout: 30000 });
+  const first = await all[2].evaluate(() => window.onguy.client.spectating);
+  await press(all[2], 'KeyD');
+  await all[2].waitForFunction((was) => window.onguy.client.spectating && window.onguy.client.spectating !== was, first, { timeout: 30000 });
+  await frames(all[2], 6);
+  await shot(all[2], '11b-spectating');
+  await press(all[2], 'KeyQ');
+  await all[2].waitForFunction(() => !window.onguy.client.spectating);
+  console.log('a crated raccoon watched the others');
+
+  // Bust everyone: two hide in the coat, one stays out and gets taken.
+  await host.evaluate(() => {
+    const g = window.onguy.game;
     g.suspect(1000, 'testing');
+    const [a, b] = [...g.players.values()];
+    for (const p of [a, b]) g.climbIn(p);
   });
   await sleep(2500);
-  await shot(all[0], '12-panic');
+  await shot(all[3], '12-panic');
   await host.evaluate(() => { window.onguy.game.panicT = 0.5; });
-  for (const p of all) await p.waitForSelector('#results:not([hidden])', { timeout: 10000 });
+  for (const p of all) await p.waitForSelector('#results:not([hidden])', { timeout: 30000 });
+  const result = await host.evaluate(() => window.onguy.game.result);
+  assert.ok(result.pounded.includes('Noodle') && result.pounded.includes('Waffles'), `pounded ${result.pounded}`);
+  assert.ok(!result.pounded.includes('Bandit') && !result.pounded.includes('Trashley'), 'hiding works');
   await shot(host, '13-results');
   await shot(guests[0], '14-results-guest');
+  console.log('animal control took the ones who did not hide:', result.pounded.join(', '));
 
-  // A guest spends the crew's money, and everybody sees it.
-  await guests[0].click('#tab-upgrades');
+  // Back home, where a guest spends the crew's money and everybody sees it.
+  await host.click('#next');
+  for (const p of all) await p.waitForFunction(() => window.onguy.client.snap?.ph === 'club' && !window.onguy.client.resultsShown, null, { timeout: 90000 });
+  await host.evaluate(() => {
+    const g = window.onguy.game;
+    g.campaign.bank = 1000;
+    g.campaign.offers = ['spine', 'paws', 'tape'];
+    g.io.broadcast({ t: 'ev', e: 'campaign', campaign: g.publicCampaign(), by: 'test', label: '', bought: false });
+  });
+  await counter(guests[0], -4.8, -3.8);
   await guests[0].click('#buy-upgrade-spine');
   await host.waitForFunction(() => window.onguy.game.campaign.upgrades.spine === 1, null, { timeout: 15000 });
   await guests[1].waitForFunction(() => window.onguy.client.campaign.upgrades.spine === 1, null, { timeout: 15000 });
-  await guests[1].click('#tab-gadgets');
-  await guests[1].click('#buy-gadget-banana');
-  await host.waitForFunction(() => window.onguy.game.campaign.gadgets.banana === 3, null, { timeout: 15000 });
-  await shot(guests[1], '14b-guest-shopping');
-  console.log('guests can shop');
+  await shot(guests[0], '14b-guest-shopping');
+  await guests[0].click('#close');
+  console.log('guests can shop in the clubhouse');
 
-  // Next round: a different venue for everyone.
-  await host.click('#tab-report');
-  await host.click('#gig-cruise');
-  await host.click('#next');
-  for (const p of all) {
-    await p.waitForFunction(
-      () => window.onguy.client.level?.venue.id === 'cruise' && window.onguy.client.snap?.ph === 'alley',
-      null, { timeout: 90000 },
-    );
-  }
+  // Next round somewhere else for everyone.
+  await depart(host, all, 'cruise');
   await shot(guests[0], '14c-cruise-guest');
   console.log('everyone boarded the S.S. Snooty');
 
@@ -297,6 +364,7 @@ try {
   await solo.click('#solo');
   await inGame(solo);
   await mute(solo);
+  await depart(solo, [solo], 'mansion');
   await solo.evaluate(() => { const c = window.onguy.client; c.rac.place(c.snap.cp[0] + 0.4, 0, c.snap.cp[1], [0, 0, 0]); });
   await solo.waitForFunction(() => {
     const g = window.onguy.game;

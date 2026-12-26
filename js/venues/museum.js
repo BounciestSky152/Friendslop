@@ -65,7 +65,6 @@ export default {
     ],
     waiter: { name: 'Pierre', at: [-2, -15], rounds: [[-2, -15], [0, -9], [0, 4], [-8, 5], [8, -1]] },
   },
-  talk: ['Did you know that vase is older than you?', 'Which dinosaur is your favourite?', 'You remind me of an exhibit.', 'Do you have your ticket stub?'],
   dance: null,
   stations: [
     { type: 'trex', x: 0, z: -5 },

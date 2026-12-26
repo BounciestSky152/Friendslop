@@ -224,7 +224,7 @@ body.touch #topleft { top: 6px; left: calc(6px + env(safe-area-inset-left)); wid
 body.touch #haul { font-size: 17px; }
 body.touch #tasks { margin-top: 4px; padding-left: 13px; line-height: 1.25; }
 body.touch .meter { height: 6px; }
-body.touch #topcenter { top: 4px; width: min(250px, 32vw); }
+body.touch #topcenter { top: 4px; width: min(250px, 32vw); left: calc(50% - min(125px, 16vw)); transform: none; }
 body.touch #clock { font-size: 15px; margin: 0; }
 body.touch #susp { padding: 3px 8px; font-size: 12px; }
 body.touch #susp .meter { height: 8px; }
@@ -358,3 +358,53 @@ details.how-box summary { cursor: pointer; text-align: center; font-weight: 700;
 details.how-box .how { margin-top: 8px; }
 
 #hud::before { content: ""; position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 46%, transparent 52%, rgb(24 6 46 / 52%) 100%); }
+
+/* ------------------------------------------------------------ clubhouse, replies, spectating */
+#quests, #tasks.info { list-style: none; padding-left: 0; }
+#quests { margin: 6px 0 0; line-height: 1.35; color: #e8c6ff; }
+#quests:empty { display: none; }
+#quests .done { color: var(--green); }
+#tasks.info .quest { color: #e8c6ff; }
+#go-count { margin-top: 6px; font-weight: 900; font-size: 20px; color: #8dff9a; }
+
+#dialog { margin-top: 8px; pointer-events: auto; text-align: left; border-color: var(--paper); padding: 8px 10px; }
+#dialog p { margin: 0 0 6px; text-align: center; font-weight: 700; }
+#dialog p b { color: var(--gold); margin-right: 6px; }
+#dialog p b::after { content: ":"; }
+#dialog-options { display: flex; flex-direction: column; gap: 5px; }
+#dialog-options button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 8px; font-size: 14px; font-weight: 700; text-align: left; line-height: 1.2; text-shadow: none; border-radius: 10px; border-width: 2px; box-shadow: 0 2px 0 var(--ink); }
+#dialog-options button:disabled { opacity: .85; }
+#dialog-options i { flex: none; width: 20px; height: 20px; border-radius: 6px; background: var(--ink); color: var(--paper); font-style: normal; font-weight: 900; text-align: center; line-height: 20px; font-size: 13px; }
+#dialog .meter { height: 5px; margin-top: 6px; }
+#dialog .meter i { transition: none; }
+#dialog small { display: block; text-align: center; margin-top: 3px; color: var(--gold); }
+
+#hopout { position: absolute; left: calc(50% + 76px); bottom: 22px; pointer-events: auto; font-size: 13px; padding: 6px 10px; color: var(--paper); cursor: pointer; box-shadow: none; }
+#hopout kbd { display: inline-block; min-width: 18px; margin-right: 4px; border-radius: 5px; background: var(--paper); color: var(--ink); font: inherit; font-weight: 900; text-shadow: none; }
+
+#spectate { position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); pointer-events: auto; display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 250px; text-align: center; }
+#spectate b { font-size: 18px; color: var(--gold); }
+#spectate div { display: flex; gap: 6px; }
+#spectate button { font-size: 15px; padding: 5px 14px; box-shadow: none; text-shadow: none; }
+
+body.touch #quests { margin-top: 3px; line-height: 1.2; }
+body.touch #go-count { font-size: 13px; margin-top: 2px; }
+body.touch #dialog { position: fixed; left: 50%; bottom: 88px; transform: translateX(-50%); width: min(296px, 40vw); margin: 0; padding: 4px 6px; font-size: 10px; }
+body.touch #dialog p { margin-bottom: 3px; line-height: 1.15; }
+body.touch #dialog-options { gap: 2px; }
+body.touch #dialog-options button { font-size: 10px; padding: 2px 5px; min-height: 26px; gap: 6px; line-height: 1.1; }
+body.touch #dialog-options i { width: 16px; height: 16px; line-height: 16px; font-size: 11px; }
+body.touch #dialog .meter { height: 4px; margin-top: 4px; }
+body.touch #dialog small { display: none; }
+body.touch #spectate small { font-size: 9px; }
+body.touch #spectate { bottom: 78px; min-width: 200px; padding: 4px 8px; }
+body.touch.talking #rolecard, body.touch.watching #rolecard { display: none; }
+body.touch #spectate b { font-size: 13px; }
+body.touch #spectate button { font-size: 13px; padding: 6px 14px; }
+
+.chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+.chips span { border: 2px solid var(--ink); border-radius: 10px; padding: 3px 9px; font-size: 13px; font-weight: 700; background: #fff; }
+.pockets span { flex: 1; text-align: center; background: linear-gradient(180deg, #ffd95c, #ffb51f); }
+.pockets span.empty { background: transparent; border-style: dashed; opacity: .55; }
+.tasklist .name { text-shadow: 0 1px 0 var(--ink); }
+.sums .pound { color: #c0293c; }

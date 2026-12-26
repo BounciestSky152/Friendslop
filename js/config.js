@@ -7,15 +7,16 @@ export const CFG = {
   // The shared body (an inverted pendulum wearing a coat).
   guy: {
     radius: 0.36,
-    walk: 1.9,
+    walk: 2.0,
     run: 3.6,
-    back: 1.2,
-    turn: 2.3,
-    accel: 6,
-    stiffness: 13, // muscle pulling the torso upright
+    back: 1.3,
+    turn: 2.5,
+    turnSharpness: 14, // how quickly he starts and stops turning
+    accel: 8,
+    stiffness: 13.4, // muscle pulling the torso upright
     topple: 8, // gravity pulling it over (g / height)
     damping: 1.7,
-    fallAt: 0.72, // lean that ends the illusion
+    fallAt: 0.75, // lean that ends the illusion
     leanInput: 4.6, // how hard the head can counter-lean
     shoulderY: 1.42,
     shoulderX: 0.34,
@@ -36,7 +37,10 @@ export const CFG = {
   round: {
     seconds: 300,
     panicSeconds: 40,
+    raidSeconds: 3.2, // animal control doing its rounds
     exitSeconds: 2,
+    bail: 25, // out of the stash for each raccoon taken to the pound
+    departSeconds: 1.5, // the whole crew in the pipe
   },
 
   suspicion: {
@@ -46,7 +50,9 @@ export const CFG = {
   },
 };
 
-export const quotaFor = (night) => 250 + (night - 1) * 200;
+// Never ask for more than the house holds: `QUOTA_CAP` of what's lying around.
+export const quotaFor = (night) => 150 + (night - 1) * 90;
+export const QUOTA_CAP = 0.6;
 export const guestsFor = (night) => Math.min(5 + night, 11);
 export const sharpnessFor = (night) => 1 + (night - 1) * 0.18;
 

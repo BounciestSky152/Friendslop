@@ -1,25 +1,29 @@
 // The authoritative game. Runs in the hosting player's browser (and in tests).
-import { CFG, ROLE_SETS, PLAYER_COLORS, quotaFor, guestsFor, sharpnessFor } from '../config.js';
+import { CFG, ROLE_SETS, PLAYER_COLORS, quotaFor, QUOTA_CAP, guestsFor, sharpnessFor } from '../config.js';
 import { ITEMS } from '../items.js';
 import { buildLevel, BOUNDS, CRATE, COAT_START, EXIT_Z } from '../level.js';
-import { VENUES } from '../venues/index.js';
-import { cleanCampaign, buy, equip, modifiers, UPGRADES, GADGETS, HATS, COATS } from '../progress.js';
+import { VENUES, CLUB } from '../venues/index.js';
+import {
+  cleanCampaign, newProfile, profileKey, buy, equip, modifiers, rollOffers, UPGRADES, GADGETS, HATS, COATS, FLAIR,
+} from '../progress.js';
+import { QUESTS, PRIZES, offerQuests, endQuest } from '../quests.js';
+import { isGood, replyText } from './dialog.js';
 import { buildNav } from '../nav.js';
 import { collideCircle } from '../geo.js';
 import { rng, clamp, dist2d, round } from '../util.js';
 import {
   createBody, stepBody, leanAmount, torsoPoint, mouth, handWorld, fromLocal, forward, kick, SIDES,
 } from './body.js';
-import { createCast, updateNpcs, npcSees, interrupt, REPLIES } from './npc.js';
+import { createCast, updateNpcs, npcSees, interrupt, IDLE_REPLIES } from './npc.js';
 import { createWorld, addItemBody, Pusher, ITEM_GROUPS, HELD_GROUPS } from './physics.js';
 import { useGadget, tickGadgets } from './gadgets.js';
-import { resetEvents, tickEvents } from './events.js';
+import { resetEvents, tickEvents, DRINKS } from './events.js';
 import { createFeatures, tickFeatures, featureSnapshot, raccoonStation, swipeStation, cameraSees } from './features.js';
 import { K, TASKS, ANYWHERE, TASK_BONUS } from './protocol.js';
 
 const NPC_STATE = { idle: 0, walk: 1, approach: 1, flee: 1, lure: 1, talk: 2, chase: 3, down: 4 };
-const CATALOGS = { upgrade: UPGRADES, gadget: GADGETS, hat: HATS, coat: COATS };
-const BREAKABLE_PRIZES = ['vase', 'cake', 'jar', 'statuette'];
+const CATALOGS = { upgrade: UPGRADES, gadget: GADGETS, hat: HATS, coat: COATS, flair: FLAIR, quest: QUESTS };
+export const BREAKABLE_PRIZES = ['vase', 'cake', 'jar', 'statuette'];
 const dist3 = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 const itemRadius = (type) => {
   const [w, h, d] = ITEMS[type].size;
@@ -29,6 +33,7 @@ const finite = (v, fallback = 0) => (Number.isFinite(v) ? v : fallback);
 // In public rooms: how long before the next night starts by itself, and how
 // long a motionless passenger can stay in the coat.
 export const PUBLIC_RESULTS_SECONDS = 45;
+export const PUBLIC_CLUB_SECONDS = 90;
 export const IDLE_SECONDS = 75;
 const freshStats = () => ({ falls: 0, knees: 0, loot: 0, snacks: 0, caught: 0, smashed: 0 });
 
@@ -43,7 +48,7 @@ export class HostGame {
     this.random = rng(seed ^ 0x5eed);
     this.hostId = io.hostId || null;
     this.nextGuyId = 1;
-    this.newRound(seed);
+    this.enterClub(seed);
   }
 
   get night() {
@@ -55,11 +60,46 @@ export class HostGame {
   }
 
   // ---------------------------------------------------------------- setup
-  newRound(seed = (this.random() * 1e9) | 0) {
+  // The raccoons' own yard, between heists: shop, dress up, take quests.
+  enterClub(seed) {
+    const c = this.campaign;
+    // Tonight's gig is picked for you, and never the same place twice running.
+    if (!VENUES.some((v) => v.id === c.venue) || c.venue === c.last) {
+      c.venue = this.random.pick(VENUES.filter((v) => v.id !== c.last)).id;
+    }
+    if (!c.offers.length && !c.taken.length) c.offers = rollOffers(c, this.random);
+    if (!c.quests.length) c.quests = offerQuests(this.random);
+    this.save();
+    this.load(CLUB.id, seed);
+    this.phase = 'club';
+    this.departT = 0;
+    this.clubT = this.open ? PUBLIC_CLUB_SECONDS : 0;
+    this.deal();
+  }
+
+  startHeist(seed) {
+    this.load(this.campaign.venue, seed);
+    this.phase = 'alley';
+    // Never ask for more than the building holds.
+    const worth = [...this.items.values()].reduce((sum, it) => sum + (it.def.kind === 'prop' ? 0 : it.def.value), 0);
+    this.quota = Math.min(quotaFor(this.night), Math.round((worth * QUOTA_CAP) / 10) * 10);
+    this.tasks = this.pickTasks();
+    for (const me of Object.values(this.campaign.crew)) for (const q of me.quests) Object.assign(q, { n: 0, done: false });
+    this.deal();
+  }
+
+  // Put everyone in the freshly built place and tell them about it.
+  deal() {
+    let i = 0;
+    for (const p of this.players.values()) this.resetPlayer(p, i++);
+    this.io.broadcast(this.levelMessage());
+  }
+
+  // Throw the old world away and build a venue (or the clubhouse).
+  load(venueId, seed = (this.random() * 1e9) | 0) {
     this.world?.free();
     this.seed = seed;
-    this.level = buildLevel(this.campaign.venue, seed);
-    this.campaign.venue = this.level.venue.id;
+    this.level = buildLevel(venueId, seed);
     this.rebuildGeometry();
     const { world, colliders } = createWorld(this.R, this.level.solids);
     this.world = world;
@@ -71,23 +111,26 @@ export class HostGame {
     for (const item of this.items.values()) item.body.sleep();
 
     const R = this.R;
-    this.npcs = createCast(this.level.venue, guestsFor(this.night), this.random);
+    this.npcs = this.level.venue.den ? [] : createCast(this.level.venue, guestsFor(this.night), this.random);
     this.npcPushers = this.npcs.map(() => new Pusher(R, this.world, R.ColliderDesc.capsule(0.5, 0.27)));
     this.guyLegs = new Pusher(R, this.world, R.ColliderDesc.cylinder(0.45, 0.28));
     this.guyTorso = new Pusher(R, this.world, R.ColliderDesc.capsule(0.3, 0.3));
     this.handPushers = { left: new Pusher(R, this.world, R.ColliderDesc.ball(0.1)), right: new Pusher(R, this.world, R.ColliderDesc.ball(0.1)) };
 
-    this.phase = 'alley';
-    this.time = CFG.round.seconds;
+    this.time = CFG.round.seconds + this.mods.seconds;
     this.panicT = 0;
+    this.raidT = 0;
     this.busted = false;
+    this.alibis = this.mods.alibi;
     this.susp = 0;
+    this.peak = 0; // the worst it got tonight
+    this.falls = 0;
     this.why = '';
     this.stash = 0;
     this.eaten = 0;
     this.bonus = 0;
-    this.quota = quotaFor(this.night);
-    this.tasks = this.pickTasks();
+    this.quota = 0;
+    this.tasks = [];
 
     this.guy = null;
     this.coat = [];
@@ -103,7 +146,7 @@ export class HostGame {
     this.tailT = 20;
     this.talker = null;
     this.prompt = null;
-    this.replied = false;
+    this.answer = '';
     this.greeted = false;
     this.chatGap = 8;
     this.lastBump = 0;
@@ -114,10 +157,6 @@ export class HostGame {
     this.result = null;
     resetEvents(this);
     createFeatures(this);
-
-    let i = 0;
-    for (const p of this.players.values()) this.resetPlayer(p, i++);
-    this.io.broadcast(this.levelMessage());
   }
 
   // Walls can move (the vault), so line of sight and pathfinding follow.
@@ -126,13 +165,49 @@ export class HostGame {
     this.nav = buildNav(this.level.solids);
   }
 
+  // Whether an objective can still be done with what is actually in the building.
+  possible(id, done = 0) {
+    const items = [...this.items.values()];
+    const count = (test) => items.filter(test).length;
+    const station = (type) => this.features.find((f) => f.type === type);
+    switch (id) {
+      case 'eat': return count((it) => it.def.kind === 'food') + done >= TASKS.eat.target;
+      case 'loot': return count((it) => it.def.kind === 'loot') + done >= TASKS.loot.target;
+      case 'punch': return count((it) => it.type === 'punch') > 0;
+      case 'toast': return count((it) => DRINKS.includes(it.type)) > 0;
+      case 'smash': return count((it) => BREAKABLE_PRIZES.includes(it.type)) > 0;
+      case 'diamond': return count((it) => it.type === 'diamond') > 0;
+      case 'captain': return count((it) => it.type === 'captainhat') > 0;
+      case 'idol': return !!station('idol')?.item;
+      case 'dino': return station('trex')?.down === false;
+      case 'piano': return !!station('piano');
+      case 'slots': return !!station('slot');
+      case 'vault': return !!station('vault');
+      case 'wave': return !!this.rock;
+      case 'dance': return !!this.level.venue.dance;
+      case 'shake': return this.npcs.some((n) => n.kind === 'host');
+      default: return this.npcs.length > 0; // chats and party games
+    }
+  }
+
   // Two objectives that belong to this venue, two that could happen anywhere.
   pickTasks() {
-    const special = this.random.shuffle(this.level.venue.tasks.slice()).slice(0, 2);
-    const general = ANYWHERE.slice();
-    if (this.campaign.gadgets.banana) general.push('slip');
-    return [...special, ...this.random.shuffle(general).slice(0, 4 - special.length)]
-      .map((id) => ({ id, progress: 0, done: false }));
+    const some = (ids, n) => this.random.shuffle(ids.filter((id) => this.possible(id))).slice(0, n);
+    const special = some(this.level.venue.tasks, 2);
+    return [...special, ...some(ANYWHERE, 4 - special.length)].map((id) => ({ id, progress: 0, done: false }));
+  }
+
+  // If the last punch glass just smashed, ask for something else instead.
+  checkTasks() {
+    this.tasks.forEach((t, i) => {
+      if (t.done || this.possible(t.id, t.progress)) return;
+      const used = new Set(this.tasks.map((q) => q.id));
+      const options = [...this.level.venue.tasks, ...ANYWHERE].filter((id) => !used.has(id) && this.possible(id));
+      if (!options.length) return;
+      const id = this.random.pick(options);
+      this.tasks[i] = { id, progress: 0, done: false };
+      this.toast(`Too late to ${TASKS[t.id].text.toLowerCase()}. New objective: ${TASKS[id].text}`);
+    });
   }
 
   spawnItem(type, x, y, z) {
@@ -149,10 +224,20 @@ export class HostGame {
       seed: this.seed,
       venue: this.level.venue.id,
       night: this.night,
-      campaign: this.campaign,
+      campaign: this.publicCampaign(),
       items: [...this.items.values()].map((it) => [it.id, it.type, ...this.itemTransform(it)]),
       npcs: this.npcs.map((n) => [n.id, n.kind, n.name, n.look]),
     };
+  }
+
+  // Each raccoon's pockets and points stay between them and the host.
+  publicCampaign() {
+    const { crew, ...shared } = this.campaign;
+    return shared;
+  }
+
+  profile(p) {
+    return (this.campaign.crew[profileKey(p.name)] ||= newProfile());
   }
 
   itemTransform(it) {
@@ -166,9 +251,15 @@ export class HostGame {
     this.hostId ||= id;
     const used = new Set([...this.players.values()].map((p) => p.color));
     const color = PLAYER_COLORS.find((c) => !used.has(c)) ?? PLAYER_COLORS[0];
+    // Pockets are kept by name, so two Bandits can't share them.
+    const wanted = String(name || 'Raccoon').slice(0, 16);
+    let unique = wanted;
+    for (let n = 2; [...this.players.values()].some((q) => profileKey(q.name) === profileKey(unique)); n++) {
+      unique = `${wanted.slice(0, 13)} ${n}`;
+    }
     const p = {
       id,
-      name: String(name || 'Raccoon').slice(0, 16),
+      name: unique,
       color,
       input: { keys: 0, yaw: 0, pitch: 0, mic: 0, aim: null },
       epoch: 0,
@@ -196,9 +287,10 @@ export class HostGame {
     p.hits = 0;
     p.stun = 0;
     p.seenT = 0;
+    p.crateT = 0;
     p.mouthItem = null;
     p.was = null;
-    p.rac = { x: -2.2 + (i % 4) * 1.45, y: 0, z: 11.6, yaw: 0, moving: 0 };
+    p.rac = { x: -2.2 + (i % 4) * 1.45, y: 0, z: this.level.venue.den ? 1.3 : 11.6, yaw: 0, moving: 0 };
     p.stats = freshStats();
     if (newWorld) this.place(p, p.rac.x, 0, p.rac.z);
   }
@@ -264,34 +356,26 @@ export class HostGame {
       p.chatted = Date.now();
       if (text) this.io.broadcast({ t: 'ev', e: 'chat', id: p.id, name: p.name, text });
     } else if (msg.t === 'next' && boss && this.phase === 'results') {
-      this.chooseVenue(msg.venue);
-      this.newRound();
-    } else if (msg.t === 'venue' && boss && this.phase === 'alley') {
-      if (this.chooseVenue(msg.venue)) this.newRound();
-    } else if ((msg.t === 'buy' || msg.t === 'equip') && (this.phase === 'results' || this.phase === 'alley')) {
+      this.enterClub();
+    } else if ((msg.t === 'buy' || msg.t === 'equip') && this.phase === 'club') {
       this.shop(p, msg);
     }
   }
 
-  chooseVenue(id) {
-    if (!VENUES.some((v) => v.id === id) || id === this.campaign.venue) return false;
-    this.campaign.venue = id;
-    this.save();
-    return true;
-  }
-
   // Anybody in the crew can spend the money. That is the point.
   shop(p, { t, kind, id }) {
-    const done = t === 'buy' ? buy(this.campaign, kind, id) : equip(this.campaign, kind, id);
+    const me = this.profile(p);
+    const done = t === 'buy' ? buy(this.campaign, kind, id, me) : equip(this.campaign, kind, id, me);
     if (!done) return;
     this.mods = modifiers(this.campaign.upgrades);
     this.save();
-    const label = CATALOGS[kind]?.[id]?.name;
-    this.io.broadcast({ t: 'ev', e: 'campaign', campaign: this.campaign, by: p.name, label, bought: t === 'buy' });
+    const entry = CATALOGS[kind]?.[id];
+    this.io.broadcast({ t: 'ev', e: 'campaign', campaign: this.publicCampaign(), by: p.name, label: entry?.name || entry?.text || '', kind, bought: t === 'buy' });
   }
 
   act(p, a, n) {
     if (this.phase === 'results') return;
+    if (this.phase === 'club' && a !== 'use' && a !== 'swipe') return;
     const roles = this.rolesOf(p.id);
     const side = n === 'right' ? 'right' : 'left';
     if (a === 'grab' && this.guy && roles.includes(side)) this.grab(side);
@@ -328,7 +412,7 @@ export class HostGame {
     // Until the paw gets there, it only closes on that.
     const arrived = dist3(hand, aim) < 0.25;
     let best = null;
-    let bestD = 0.3;
+    let bestD = 0.3 + 0.08 * this.mods.grip;
     for (const item of this.items.values()) {
       if (item.carried || (meant && !arrived && item !== meant)) continue;
       const p = item.body.translation();
@@ -366,6 +450,7 @@ export class HostGame {
     this.world.removeRigidBody(item.body);
     this.items.delete(item.id);
     this.io.broadcast({ t: 'ev', e: 'gone', id: item.id });
+    this.checkTasks();
   }
 
   // Loot goes into the coat lining.
@@ -376,6 +461,8 @@ export class HostGame {
     if (player) player.stats.loot += value;
     this.io.broadcast({ t: 'ev', e: 'pocket', value, name: item.def.name, x: p.x, y: p.y, z: p.z });
     this.progress('loot', 1);
+    this.track('loot', 1);
+    if (PRIZES.includes(item.type)) this.track('prize', 1);
     if (item.type === 'diamond') this.progress('diamond', 1);
     if (item.type === 'captainhat') this.progress('captain', 1);
     this.removeItem(item);
@@ -406,17 +493,25 @@ export class HostGame {
     this.eaten += value;
     player.stats.snacks++;
     this.progress('eat', 1);
+    this.track('eat', 1);
     if (best.type === 'punch') this.progress('punch', 1);
     this.removeItem(best);
   }
 
+  // The head picks what the man says. In a conversation, choose carefully.
   reply(n) {
-    const text = this.event?.id === 'photo' ? 'CHEEEESE!' : REPLIES[n | 0];
+    const photo = this.event?.id === 'photo';
+    let text = photo ? 'CHEEEESE!' : IDLE_REPLIES[n | 0];
+    if (!photo && this.prompt?.kind === 'chat') {
+      const option = this.prompt.options[n | 0];
+      if (option === undefined || this.answer) return;
+      text = replyText(this.prompt.topic, option);
+      this.answer = isGood(option) ? 'good' : 'bad';
+    }
     if (!text) return;
     const m = mouth(this.guy);
     this.io.broadcast({ t: 'ev', e: 'guysay', text, x: m.x, y: m.y, z: m.z });
-    if (this.event?.id === 'photo') this.event.said = true;
-    if (this.prompt?.kind === 'chat') this.replied = true;
+    if (photo) this.event.said = true;
   }
 
   clench() {
@@ -475,6 +570,7 @@ export class HostGame {
     if (!b) return;
     const legs = this.owner('legs');
     if (legs) legs.stats.falls++;
+    this.falls++;
     this.releaseHands();
     const lean = leanAmount(b) || 1;
     const dir = { x: b.lx / lean, z: b.lz / lean };
@@ -511,21 +607,25 @@ export class HostGame {
 
   // ---------------------------------------------------------------- raccoons
   raccoonUse(p) {
-    if (raccoonStation(this, p)) return;
     const r = p.rac;
+    if (this.phase === 'club') {
+      const exit = CLUB.posts.exit;
+      if (dist2d(r.x, r.z, exit.x, exit.z) < exit.radius) {
+        if (p.id === this.hostId) this.startHeist();
+        else this.io.send(p.id, { t: 'ev', e: 'toast', text: 'Everyone pile into the pipe (or the host can go now).' });
+        return;
+      }
+    }
+    if (raccoonStation(this, p)) return;
     const caught = [...this.players.values()].filter((q) => q.caught);
     if (caught.length && dist2d(r.x, r.z, CRATE.x, CRATE.z) < 1.4) {
-      caught.forEach((q, i) => {
-        q.caught = false;
-        q.hits = 0;
-        this.place(q, CRATE.x + 0.5 + i * 0.3, 0.6, CRATE.z - 0.5, [1, 3, -1]);
-      });
+      caught.forEach((q, i) => this.uncrate(q, i));
       this.io.broadcast({ t: 'ev', e: 'freed', name: p.name, x: CRATE.x, z: CRATE.z });
       return;
     }
     const cx = this.guy ? this.guy.x : this.coatPos.x;
     const cz = this.guy ? this.guy.z : this.coatPos.z;
-    const nearCoat = dist2d(r.x, r.z, cx, cz) < 1.15 && r.y < 1.4;
+    const nearCoat = this.phase !== 'club' && dist2d(r.x, r.z, cx, cz) < 1.15 && r.y < 1.4;
     const mouthItem = this.items.get(p.mouthItem);
     if (nearCoat) {
       if (mouthItem) {
@@ -534,6 +634,7 @@ export class HostGame {
           p.mouthItem = null;
           mouthItem.body.setEnabled(true);
           this.stashItem(mouthItem, p);
+          this.track('mouth', 1, p);
         }
       } else if (this.climbLock <= 0 && this.coat.length < 4) this.climbIn(p);
       return;
@@ -573,6 +674,7 @@ export class HostGame {
     const f = forward(p.rac.yaw);
     const x = p.rac.x + f.x * 0.45;
     const z = p.rac.z + f.z * 0.45;
+    let hits = 0;
     for (const item of this.items.values()) {
       if (item.carried) continue;
       const q = item.body.translation();
@@ -580,9 +682,18 @@ export class HostGame {
       const m = Math.min(item.def.mass, 2.5) * 3.2;
       item.body.applyImpulse({ x: f.x * m, y: m * 0.55, z: f.z * m }, true);
       this.blame(item, p);
+      hits++;
     }
+    if (hits) this.track('swat', hits, p);
     swipeStation(this, x, z);
     this.io.broadcast({ t: 'ev', e: 'swipe', id: p.id });
+  }
+
+  uncrate(q, i = 0) {
+    q.caught = false;
+    q.hits = 0;
+    q.crateT = 0;
+    this.place(q, CRATE.x + 0.5 + i * 0.3, 0.6, CRATE.z - 0.5, [1, 3, -1]);
   }
 
   // ---------------------------------------------------------------- suspicion
@@ -592,6 +703,7 @@ export class HostGame {
     this.susp = Math.min(100, this.susp + amount * sharpnessFor(this.night) * this.mods.suspicion);
     this.why = why;
     this.whyT = 2.5;
+    this.peak = Math.max(this.peak, this.susp);
     if (this.susp >= 100) this.bust(npc);
   }
 
@@ -616,9 +728,15 @@ export class HostGame {
 
   bust(npc) {
     if (this.busted) return;
+    if (this.alibis > 0) {
+      this.alibis--;
+      this.susp = 65;
+      this.io.broadcast({ t: 'ev', e: 'alibi' });
+      return;
+    }
     this.busted = true;
     this.phase = 'panic';
-    this.panicT = CFG.round.panicSeconds;
+    this.panicT = CFG.round.panicSeconds + this.mods.panic;
     this.talker = null;
     this.prompt = null;
     this.io.broadcast({ t: 'ev', e: 'bust' });
@@ -630,12 +748,12 @@ export class HostGame {
   swat(npc, prey) {
     this.io.broadcast({ t: 'ev', e: 'swat', npc: npc.id });
     if (prey === 'guy') {
+      // Hiding in the coat keeps you out of the pound: a swat only staggers him.
       const b = this.guy;
-      if (!b) return;
+      if (!b || leanAmount(b) > 0.25 || Math.hypot(b.wx, b.wz) > 0.6) return;
       const d = dist2d(npc.x, npc.z, b.x, b.z) || 1;
-      const hit = 2.6 * this.mods.bump;
+      const hit = 1.2 * this.mods.bump;
       kick(b, ((b.x - npc.x) / d) * hit, ((b.z - npc.z) / d) * hit);
-      b.age = 2;
       return;
     }
     const p = this.players.get(prey);
@@ -646,6 +764,7 @@ export class HostGame {
     p.seenT = 7;
     if (p.hits >= CFG.raccoon.hitsToCatch + this.mods.hits) {
       p.caught = true;
+      p.crateT = 0;
       p.stats.caught++;
       p.pusher.park();
       this.place(p, CRATE.x, 0.1, CRATE.z);
@@ -675,8 +794,22 @@ export class HostGame {
   }
 
   conversationWon(kind) {
-    this.replied = false;
     this.progress(kind === 'shake' ? 'shake' : 'chat', 1);
+    this.track(kind === 'shake' ? 'shake' : 'chat', 1);
+  }
+
+  // Count something towards whoever paid the Quest Raccoon for it.
+  track(stat, amount, by = null) {
+    for (const p of this.players.values()) {
+      for (const q of this.profile(p).quests) {
+        const def = QUESTS[q.id];
+        if (def.stat !== stat || q.done || (def.mine && by !== p)) continue;
+        q.n = Math.min(def.target, q.n + amount);
+        if (q.n < def.target) continue;
+        q.done = true;
+        this.io.send(p.id, { t: 'ev', e: 'quest', text: def.text, points: def.points });
+      }
+    }
   }
 
   progress(id, amount) {
@@ -685,8 +818,9 @@ export class HostGame {
     task.progress = Math.min(TASKS[id].target, task.progress + amount);
     if (task.progress < TASKS[id].target) return;
     task.done = true;
-    this.bonus += TASK_BONUS;
-    this.io.broadcast({ t: 'ev', e: 'task', text: TASKS[id].text, value: TASK_BONUS });
+    const value = Math.round(TASK_BONUS * this.mods.showbiz);
+    this.bonus += value;
+    this.io.broadcast({ t: 'ev', e: 'task', text: TASKS[id].text, value });
   }
 
   // ---------------------------------------------------------------- simulation
@@ -694,12 +828,12 @@ export class HostGame {
     this.tick_++;
     if (this.phase === 'results') {
       // Nobody should be stuck waiting on a stranger to press a button.
-      if (this.open && (this.resultsT -= dt) <= 0) this.newRound();
+      if (this.open && (this.resultsT -= dt) <= 0) this.enterClub();
       return;
     }
     this.climbLock -= dt;
     this.whyT -= dt;
-    if (!this.prompt) this.replied = false;
+    if (!this.prompt) this.answer = '';
     for (const [id, left] of this.noticing) this.noticing.set(id, left - 1);
 
     this.tickGuy(dt);
@@ -796,9 +930,16 @@ export class HostGame {
       const d = Math.hypot(dx, dz);
       if (d > 0.68 || d < 1e-4) continue;
       const closing = -((b.vx * dx + b.vz * dz) / d);
-      const out = collideCircle(this.level.solids, n.x + (dx / d) * 0.68, n.z + (dz / d) * 0.68, 0.36, 0, 2.2);
-      b.x = out.x;
-      b.z = out.z;
+      if (closing > 0.25) {
+        const out = collideCircle(this.level.solids, n.x + (dx / d) * 0.68, n.z + (dz / d) * 0.68, 0.36, 0, 2.2);
+        b.x = out.x;
+        b.z = out.z;
+      } else {
+        // Guests step round him rather than bulldozing him across the room.
+        const aside = collideCircle(this.level.solids, b.x - (dx / d) * 0.68, b.z - (dz / d) * 0.68, 0.3, 0, 1.8);
+        n.x = aside.x;
+        n.z = aside.z;
+      }
       if (closing > 0.8 && !(n.bumpT > this.tick_)) {
         n.bumpT = this.tick_ + 90;
         const hit = closing * 0.6 * this.mods.bump;
@@ -899,6 +1040,11 @@ export class HostGame {
       }
       p.stun -= dt;
       p.seenT -= dt;
+      // A hairpin gets you out of the crate, given time.
+      if (p.caught && this.mods.hairpin && (p.crateT += dt) > this.mods.hairpin) {
+        this.uncrate(p);
+        this.io.broadcast({ t: 'ev', e: 'freed', name: p.name, x: CRATE.x, z: CRATE.z });
+      }
       if (p.inCoat || p.caught) { p.pusher.park(); continue; }
       p.pusher.move(p.rac.x, p.rac.y + 0.25, p.rac.z);
       if (p.seenT <= 0 && this.phase === 'party' && p.rac.z < 7.6 && cameraSees(this, p.rac.x, p.rac.y + 0.3, p.rac.z)) {
@@ -906,7 +1052,7 @@ export class HostGame {
         this.toast(`${p.name} was caught on camera!`);
         this.suspect(14, 'a raccoon on camera');
       }
-      if (p.input.keys & K.DRAG && !this.guy && p.stun <= 0) {
+      if (p.input.keys & K.DRAG && !this.guy && p.stun <= 0 && this.phase !== 'club') {
         const d = dist2d(p.rac.x, p.rac.z, this.coatPos.x, this.coatPos.z);
         if (d > 0.45 && d < 1.6) {
           const step = Math.min(d - 0.45, 3 * dt);
@@ -941,7 +1087,7 @@ export class HostGame {
       const dx = x - p.x;
       const dy = y - p.y;
       const dz = z - p.z;
-      if (Math.hypot(dx, dy, dz) > 1.15) {
+      if (Math.hypot(dx, dy, dz) > 1.3 + 0.3 * this.mods.grip) {
         sides.forEach((s) => this.drop(s));
         continue;
       }
@@ -992,6 +1138,7 @@ export class HostGame {
     this.io.broadcast({ t: 'ev', e: 'smash', type: item.type, x: p.x, y: p.y, z: p.z });
     if (culprit && item.blameT > 0) {
       culprit.stats.smashed++;
+      this.track('smash', 1);
       if (BREAKABLE_PRIZES.includes(item.type)) this.progress('smash', 1);
     }
     const watcher = this.npcs.find((n) => dist2d(n.x, n.z, p.x, p.z) < 7 && npcSees(this, n, { x: p.x, y: 0.9, z: p.z }, 7));
@@ -1003,9 +1150,45 @@ export class HostGame {
     this.removeItem(item);
   }
 
+  // Between heists: leave once the whole crew is in the getaway pipe.
+  tickClub(dt, everyone) {
+    const exit = CLUB.posts.exit;
+    const piled = everyone.every((p) => dist2d(p.rac.x, p.rac.z, exit.x, exit.z) < exit.radius);
+    this.departT = piled ? this.departT + dt : 0;
+    if (this.open) this.clubT -= dt;
+    if (this.departT > CFG.round.departSeconds || (this.open && this.clubT <= 0)) this.startHeist();
+  }
+
+  // Animal control arrives. Anyone not hiding in the coat goes to the pound.
+  raid() {
+    this.phase = 'raid';
+    this.panicT = 0;
+    this.raidT = CFG.round.raidSeconds;
+    const taken = [];
+    for (const p of this.players.values()) {
+      if (p.inCoat || p.caught || p.rac.z > 8.2) continue; // the alley got away
+      this.dropMouth(p);
+      p.caught = true;
+      p.stats.caught++;
+      p.pusher.park();
+      this.place(p, CRATE.x, 0.1, CRATE.z);
+      taken.push(p.name);
+    }
+    const hidden = this.coat.map((id) => this.players.get(id).name);
+    this.io.broadcast({ t: 'ev', e: 'raid', taken, hidden });
+  }
+
   tickRound(dt) {
     const everyone = [...this.players.values()];
     if (!everyone.length) return;
+    if (this.phase === 'club') {
+      this.tickClub(dt, everyone);
+      return;
+    }
+    if (this.phase === 'raid') {
+      if ((this.raidT -= dt) <= 0) this.finish('panic');
+      return;
+    }
     const free = everyone.filter((p) => !p.caught);
     if (this.phase === 'alley') {
       const inside = (this.guy && this.guy.z < 7.6) || free.some((p) => !p.inCoat && p.rac.z < 7.6);
@@ -1020,7 +1203,7 @@ export class HostGame {
       if (this.time <= 0) { this.time = 0; this.finish('time'); return; }
     } else if (this.phase === 'panic') {
       this.panicT -= dt;
-      if (this.panicT <= 0) { this.finish('panic'); return; }
+      if (this.panicT <= 0) { this.raid(); return; }
     }
     // Leaving only counts once the coat has actually been to the party.
     this.coatWent ||= (this.guy ? this.guy.z : this.coatPos.z) < 7.6;
@@ -1032,7 +1215,7 @@ export class HostGame {
   }
 
   finish(reason) {
-    if (this.phase === 'results') return;
+    if (this.phase === 'results' || this.phase === 'club') return;
     this.phase = 'results';
     this.event = null;
     const coatOut = (this.guy ? this.guy.z : this.coatPos.z) > 8.2 || (reason === 'time' && !this.busted);
@@ -1040,10 +1223,30 @@ export class HostGame {
     const haul = coatLoot + this.eaten + this.bonus;
     const met = reason !== 'caught' && haul >= this.quota;
     const night = this.night;
+    // Whoever is still crated goes to the pound, and somebody has to pay bail.
+    const pounded = [...this.players.values()].filter((p) => p.caught);
     // The crew keeps the money: all of it for a good night, half for a bad one.
-    const banked = met ? haul : Math.floor(haul / 2);
+    const share = met ? haul : Math.floor(haul * (this.mods.union ? 0.75 : 0.5));
+    const bail = Math.min(share, pounded.length * CFG.round.bail);
+    const banked = share - bail;
     this.campaign.bank += banked;
     if (met) this.campaign.night += 1;
+
+    // Quests are for this night only, and there are no points from the pound.
+    const quests = [];
+    const how = { met, busted: this.busted, falls: this.falls, peak: this.peak, haul, quota: this.quota };
+    for (const p of this.players.values()) {
+      const me = this.profile(p);
+      for (const q of me.quests) {
+        const def = QUESTS[q.id];
+        const done = !p.caught && (def.end ? endQuest(q.id, how) : q.done);
+        if (done) me.points += def.points;
+        quests.push({ name: p.name, color: p.color, text: def.text, points: def.points, done });
+      }
+    }
+    for (const me of Object.values(this.campaign.crew)) me.quests = [];
+    // Tomorrow is somewhere else, with new things on offer.
+    Object.assign(this.campaign, { last: this.level.venue.id, venue: '', offers: [], taken: [], quests: [] });
     this.save();
 
     const best = (title, stat, format) => {
@@ -1064,7 +1267,9 @@ export class HostGame {
       t: 'ev', e: 'results', reason, met, night, haul, banked, quota: this.quota,
       coatLoot, stash: this.stash, eaten: this.eaten, bonus: this.bonus, busted: this.busted,
       tasks: this.tasks.map((t) => ({ text: TASKS[t.id].text, done: t.done })),
-      awards, campaign: this.campaign,
+      awards, campaign: this.publicCampaign(), quests,
+      pounded: pounded.map((p) => p.name), bail,
+      hidden: this.coat.map((id) => this.players.get(id).name),
       auto: this.open ? PUBLIC_RESULTS_SECONDS : 0,
     };
     this.resultsT = PUBLIC_RESULTS_SECONDS;
@@ -1090,17 +1295,21 @@ export class HostGame {
     const hand = (s) => [r(b.hands[s].x), r(b.hands[s].y), r(b.hands[s].z)];
     const players = {};
     for (const p of this.players.values()) {
+      const me = this.profile(p);
       players[p.id] = [
         r(p.rac.x), r(p.rac.y), r(p.rac.z), r(p.rac.yaw), r(p.rac.moving), r(p.input.mic),
         p.caught ? 1 : 0, p.mouthItem || 0, p.stun > 0 ? 1 : 0, p.seenT > 0 ? 1 : 0,
+        me.pockets, me.quests.map((q) => [q.id, q.n, q.done ? 1 : 0]), me.points, me.flair, me.worn,
       ];
     }
+    const talker = this.prompt && this.npcs.find((n) => n.id === this.prompt.npc);
     return {
       t: 'snap',
       lv: this.seed,
       s: this.tick_,
       ph: this.phase,
-      time: r(this.phase === 'panic' ? this.panicT : this.time),
+      time: r(this.phase === 'panic' ? this.panicT : this.phase === 'raid' ? 0 : this.time),
+      go: this.phase === 'club' ? [r(this.departT), Math.ceil(this.clubT)] : 0,
       susp: r(this.susp),
       why: this.whyT > 0 ? this.why : '',
       stash: this.stash,
@@ -1116,7 +1325,9 @@ export class HostGame {
       cp: [r(this.coatPos.x), r(this.coatPos.z), r(this.coatPos.heading)],
       p: players,
       n: this.npcs.map((n) => [r(n.x), r(n.z), r(n.yaw), NPC_STATE[n.state], this.noticing.get(n.id) > 0 ? 1 : 0]),
-      prompt: this.prompt && [this.prompt.npc, this.prompt.kind],
+      prompt: this.prompt && (this.prompt.kind === 'chat'
+        ? [this.prompt.npc, 'chat', this.prompt.topic, this.prompt.options, round(talker?.t || 0, 10)]
+        : [this.prompt.npc, this.prompt.kind]),
       ev: this.event && [this.event.id, this.event.phase, round(this.event.t, 10)],
       st: featureSnapshot(this),
       g: this.gadgets.map((g) => [g.id, g.type, r(g.x), r(g.z), r(g.yaw)]),

@@ -14,7 +14,6 @@ export const TASKS = {
   photo: { text: 'Get your photo taken', target: 1 },
   statues: { text: 'Win at musical statues', target: 1 },
   toast: { text: 'Join a toast', target: 1 },
-  slip: { text: 'Make a guest slip on a peel', target: 1 },
   // Special to a venue.
   dance: { text: 'Cut a rug on the dance floor', target: 6 },
   diamond: { text: 'Steal THE DIAMOND', target: 1 },
@@ -27,7 +26,7 @@ export const TASKS = {
   vault: { text: 'Open the vault (weigh down a button)', target: 1 },
 };
 export const ANYWHERE = ['shake', 'eat', 'chat', 'loot', 'punch', 'smash', 'photo', 'statues', 'toast'];
-export const TASK_BONUS = 60;
+export const TASK_BONUS = 40;
 
 export const EVENTS = {
   photo: { title: 'PHOTO TIME!', sub: 'Hold still and have the head say “cheese”', warn: 4, live: 0 },
