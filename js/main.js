@@ -255,7 +255,8 @@ async function start({ session, audio, voice, name }) {
 
   let last = performance.now();
   const frame = (now) => {
-    const elapsed = (now - last) / 1000;
+    // The first frame's timestamp can predate us: time never runs backwards.
+    const elapsed = Math.max(0, (now - last) / 1000);
     last = now;
     client.frame(Math.min(0.05, elapsed), elapsed);
     requestAnimationFrame(frame);

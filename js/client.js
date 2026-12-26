@@ -366,7 +366,7 @@ export class Client {
         if (!n) break;
         n.talk = Math.min(m.dur, 2.2);
         n.bubble?.remove();
-        n.bubble = this.hud.pin('bubble', m.text, () => [n.x, 2.5, n.z], m.dur);
+        n.bubble = this.hud.pin('bubble', m.text, () => (this.cardFor === n.id ? null : [n.x, 2.5, n.z]), m.dur);
         this.audio.babble(m.text, { x: n.x, y: 1.7, z: n.z }, NPC_PITCH[n.look] * (n.kind === 'guard' ? 0.7 : 1));
         break;
       }
@@ -1338,6 +1338,7 @@ export class Client {
       };
     }
     this.hud.dialog(this.resultsShown ? null : card);
+    this.cardFor = card ? n.id : '';
     this.hud.text('prompt', text);
     this.hud.show('prompt', !!text);
     if (n && s.prompt[1] === 'shake') {
