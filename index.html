@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#2a1630">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="One Guy">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="assets/icon-180.png">
+  <title>TOTALLY ONE GUY</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🦝</text></svg>">
+  <link rel="preload" href="vendor/fonts/fredoka-600.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <canvas id="view" tabindex="0"></canvas>
+  <canvas id="attract" aria-hidden="true"></canvas>
+
+  <div id="hud" hidden>
+    <div id="mask"></div>
+    <div id="pins"></div>
+    <div id="pip" hidden><span>● SECURITY CAM<span class="keys"> · V</span></span></div>
+    <div id="touch" hidden></div>
+
+    <div id="topleft" class="panel">
+      <div class="row"><b id="night"></b><span id="level"></span><span id="room"></span></div>
+      <div id="haul"></div>
+      <div class="meter" id="haul-meter"><i id="haul-fill"></i></div>
+      <ul id="tasks"></ul>
+      <ul id="quests"></ul>
+    </div>
+
+    <div id="topcenter">
+      <div id="clock"></div>
+      <div id="susp" class="panel">
+        <svg id="eye" viewBox="0 0 44 32" aria-hidden="true"><path id="eye-shape" d="M2 16 Q22 7 42 16 Q22 25 2 16Z"/><circle id="eye-iris" cx="22" cy="16" r="0"/><circle id="eye-pupil" cx="22" cy="16" r="0"/></svg>
+        <span id="susp-face"></span>
+        <div class="meter"><i id="susp-fill"></i></div>
+        <small id="why"></small>
+      </div>
+      <div id="go-count"></div>
+      <div id="dialog" class="panel" hidden>
+        <p><b id="dialog-name"></b><span id="dialog-line"></span></p>
+        <div id="dialog-options"></div>
+        <div class="meter"><i id="dialog-time"></i></div>
+        <small id="dialog-hint"></small>
+      </div>
+      <div id="party" class="panel" hidden><b id="party-title"></b><span id="party-sub"></span><div class="meter"><i id="party-fill"></i></div></div>
+      <div id="prompt" hidden></div>
+    </div>
+
+    <button id="invite" class="panel" hidden><span id="invite-label">Party</span> <b id="invite-code"></b><small>click to copy invite</small></button>
+
+    <div id="flash"></div>
+    <div id="gadgets" class="panel" hidden></div>
+    <div id="warnings"></div>
+    <div id="crosshair" hidden></div>
+    <div id="target"></div>
+    <div id="rolecard" class="panel"></div>
+
+    <svg id="balance" viewBox="0 0 100 100" hidden>
+      <circle cx="50" cy="50" r="42" class="ring"></circle>
+      <circle cx="50" cy="50" r="22" class="safe"></circle>
+      <circle id="balance-dot" cx="50" cy="50" r="9"></circle>
+      <text x="50" y="99">BALANCE</text>
+    </svg>
+
+    <button id="hopout" type="button" class="panel" hidden><kbd>G</kbd> Hop out of the coat</button>
+    <div id="spectate" class="panel" hidden>
+      <b id="spec-title"></b><small id="spec-hint"></small>
+      <div>
+        <button id="spec-start" type="button">Watch</button>
+        <button id="spec-prev" type="button" aria-label="Previous">◀</button>
+        <button id="spec-back" type="button">Crate</button>
+        <button id="spec-next" type="button" aria-label="Next">▶</button>
+      </div>
+    </div>
+
+    <div id="mic"><div class="meter"><i id="mic-fill"></i></div><small id="mic-label"></small></div>
+    <div id="toasts"></div>
+    <div id="chatlog"></div>
+    <form id="chatform" hidden><input id="chat" maxlength="80" placeholder="Say something normal…" autocomplete="off"></form>
+    <div id="banner" hidden></div>
+    <div id="click-hint" hidden>click to take control</div>
+  </div>
+
+  <div id="results" class="screen" hidden></div>
+
+  <div id="pause" class="screen" hidden>
+    <div class="card">
+      <h2>Paused (the party isn’t)</h2>
+      <div id="crew"></div>
+      <label>Mouse sensitivity <input id="sensitivity" type="range" min="0.3" max="2.5" step="0.1"></label>
+      <label>Volume <input id="volume" type="range" min="0" max="1" step="0.05"></label>
+      <label>Music <input id="music" type="range" min="0" max="1" step="0.05"></label>
+      <label>Graphics <select id="graphics"><option value="best">Best (shadows and glow)</option><option value="fancy">Fancy (outlines)</option><option value="fast">Fast</option></select></label>
+      <p class="dim keys">M mute mic · V security cam · Tab role card · Enter chat<br>Z use an item · X switch items · G hop out of the coat</p>
+      <button id="resume">Back to being a man</button>
+      <button id="quit" class="ghost">Leave party</button>
+    </div>
+  </div>
+
+  <div id="gameover" class="screen" hidden>
+    <div class="card">
+      <h2>Party’s over</h2>
+      <p id="gameover-text"></p>
+      <button id="rejoin" class="primary" hidden>Jump back into that public room</button>
+      <button id="gameover-back">Back to the menu</button>
+    </div>
+  </div>
+
+  <div id="rotate"><b>Turn your phone sideways</b><span>One guy is wider than he looks.</span></div>
+
+  <div id="browser" class="screen" hidden>
+    <div class="card">
+      <h2>Public rooms</h2>
+      <p class="caution">Anyone can walk into these. Strangers will hear your mic, and because players connect straight to each other, they can find out your IP address.</p>
+      <label class="check"><input type="checkbox" id="startmuted"> Start with my mic muted (M turns it on)</label>
+      <button id="quick" type="button" class="primary">Quick join</button>
+      <div id="rooms"></div>
+      <p class="dim">A room lasts as long as the person who opened it stays. Public games start with an empty stash and don’t touch your saved progress.</p>
+      <p id="browser-error"></p>
+      <div class="join">
+        <button id="browser-back" type="button" class="ghost">Back</button>
+        <button id="refresh" type="button">Refresh</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="menu" class="screen">
+    <div class="card">
+      <h1>TOTALLY <br>ONE GUY</h1>
+      <p class="tag">Up to four raccoons. One trench coat. Zero suspicion.</p>
+      <label>Raccoon name <input id="name" maxlength="16" autocomplete="off"></label>
+      <p class="campaign"><span id="campaign"></span> <button id="reset" type="button" class="link">start over</button></p>
+      <button id="host" class="primary">Start a party</button>
+      <div class="join">
+        <input id="code" maxlength="5" placeholder="CODE" autocomplete="off">
+        <button id="join">Join friends</button>
+      </div>
+      <button id="public">Play with strangers</button>
+      <button id="solo" class="ghost">Practice alone (works offline)</button>
+      <p id="menu-error"></p>
+      <details class="how-box"><summary>How to play</summary>
+      <ol class="how">
+        <li><b>Start at the clubhouse.</b> Shop, take a quest, then everyone piles into the pipe. The job is picked for you.</li>
+        <li><b>Get in the coat.</b> The order you climb in decides who is the legs, the arms and the head.</li>
+        <li><b>Act natural.</b> Don’t wobble, don’t flail, and pick your words carefully.</li>
+        <li><b>Rob the party.</b> Pocket loot, feed the head, walk out.</li>
+        <li><b>Stay out of the pound.</b> When animal control comes in with their nets, hide in the coat.</li>
+        <li><b>Level up.</b> Every night you pull off raises your raccoon’s level, for good.</li>
+      </ol></details>
+      <p class="dim">Headphones and a mic recommended: your voice is the guy’s voice.</p>
+      <p class="dim" id="ios-tip" hidden>On iPhone, for full screen: tap Share, then “Add to Home Screen”.</p>
+    </div>
+  </div>
+
+  <script src="vendor/peerjs.min.js"></script>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
