@@ -718,6 +718,7 @@ export class HostGame {
   }
 
   calm(amount) {
+    if (this.busted) return;
     this.susp = Math.max(0, this.susp - amount);
   }
 
@@ -738,6 +739,7 @@ export class HostGame {
       return;
     }
     this.busted = true;
+    this.susp = 100; // no talking your way out of it now
     this.phase = 'panic';
     this.panicT = CFG.round.panicSeconds + this.mods.panic;
     this.time = Math.max(this.time, CFG.control.minHunt);
@@ -1032,7 +1034,7 @@ export class HostGame {
       for (const n of watchers) this.noticing.set(n.id, 40);
       this.suspect(total * crowd * dt, why, watchers[0]);
     }
-    else this.susp = Math.max(0, this.susp - CFG.suspicion.decay * dt);
+    else if (!this.busted) this.susp = Math.max(0, this.susp - CFG.suspicion.decay * dt);
   }
 
   tickPlayers(dt) {
