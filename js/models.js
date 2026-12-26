@@ -1,19 +1,11 @@
-// Chunky cartoon models built from primitives. All of them face -Z.
+// Chunky cartoon models built from smooth shapes. All of them face -Z.
 import * as THREE from '../vendor/three.module.js';
 import { ITEMS } from './items.js';
 import { mat, outline, PAINT, PAINT_RIM } from './look.js';
+import { PEBBLE, TUBE, WIRE, CONE, TAPER, RING, sphereFor, roundedBox, lathed, forScenery, forHand } from './shapes.js';
 
 export { mat };
 const flat = (color) => new THREE.MeshBasicMaterial({ color });
-
-const BOX = new THREE.BoxGeometry(1, 1, 1);
-const BALL = new THREE.SphereGeometry(1, 16, 12);
-const TUBE = new THREE.CylinderGeometry(1, 1, 1, 16);
-const CONE = new THREE.ConeGeometry(1, 1, 16);
-const RING = new THREE.TorusGeometry(1, 0.22, 8, 24);
-const BEAD = new THREE.SphereGeometry(1, 8, 6);
-const PEBBLE = new THREE.SphereGeometry(1, 12, 9);
-const WIRE = new THREE.CylinderGeometry(1, 1, 1, 5);
 
 function part(parent, geo, color, [x, y, z], [sx, sy, sz], material) {
   const m = new THREE.Mesh(geo, material || mat(color));
@@ -23,10 +15,18 @@ function part(parent, geo, color, [x, y, z], [sx, sy, sz], material) {
   parent.add(m);
   return m;
 }
-export const box = (p, color, pos, [w, h, d]) => part(p, BOX, color, pos, [w, h, d]);
-export const ball = (p, color, pos, r, squash = [1, 1, 1]) => part(p, r < 0.045 ? BEAD : r < 0.172 ? PEBBLE : BALL, color, pos, [r * squash[0], r * squash[1], r * squash[2]]);
-export const tube = (p, color, pos, r, h) => part(p, r < 0.022 ? WIRE : TUBE, color, pos, [r, h, r]);
-export const cone = (p, color, pos, r, h) => part(p, CONE, color, pos, [r, h, r]);
+// Round parts also shade whatever they sit against (see `occlusion`).
+const round = (m) => { m.userData.round = true; return m; };
+
+export const box = (p, color, pos, [w, h, d]) => part(p, roundedBox(w, h, d), color, pos, [1, 1, 1]);
+export const ball = (p, color, pos, r, squash = [1, 1, 1]) => round(part(p, sphereFor(r), color, pos, [r * squash[0], r * squash[1], r * squash[2]]));
+export const tube = (p, color, pos, r, h) => round(part(p, r < 0.022 ? WIRE : TUBE, color, pos, [r, h, r]));
+export const cone = (p, color, pos, r, h) => round(part(p, CONE, color, pos, [r, h, r]));
+// A tapering limb: wider at the top.
+const limb = (p, color, pos, r, h) => round(part(p, TAPER, color, pos, [r, h, r]));
+// A lathed profile, optionally squashed front to back.
+const turn = (p, color, pos, points, { soft = true, squash = 1, around = 32 } = {}) =>
+  part(p, lathed(points, soft, around), color, pos, [1, 1, squash]);
 const ring = (p, color, pos, r, flatOnGround = true) => {
   const m = part(p, RING, color, pos, [r, r, r]);
   if (flatOnGround) m.rotation.x = Math.PI / 2;
@@ -38,6 +38,10 @@ const group = (parent, x = 0, y = 0, z = 0) => {
   parent?.add(g);
   return g;
 };
+// Somewhere to put small surface features: they are shaded like the rest but
+// not inked, so a face does not fill up with lines.
+const detail = (parent) => ({ add: (m) => { m.userData.fine = true; parent.add(m); } });
+const tint = (color, k) => new THREE.Color(color).multiplyScalar(k).getHex();
 
 const UP = new THREE.Vector3(0, 1, 0);
 const tmpA = new THREE.Vector3();
@@ -48,6 +52,71 @@ export function stretch(mesh, a, b, radius) {
   mesh.position.copy(a).addScaledVector(tmpA, 0.5);
   mesh.quaternion.setFromUnitVectors(UP, tmpA.multiplyScalar(1 / len));
   mesh.scale.set(radius, len, radius);
+}
+
+// ------------------------------------------------------------------ depth
+// The round parts of a model, as spheres that shade their neighbours.
+function gather(root) {
+  root.updateMatrixWorld(true);
+  const list = [];
+  const size = new THREE.Vector3();
+  root.traverseVisible((o) => {
+    // Parts that move about on their own (`keep`) must not stain their neighbours.
+    if (!o.isMesh || !o.userData.round || o.userData.keep) return;
+    size.setFromMatrixScale(o.matrixWorld);
+    // A lathed shape says how thick it is; a simple one is judged by its scale.
+    const r = o.userData.round === true ? Math.cbrt(size.x * size.y * size.z) : o.userData.round;
+    if (r > 0.022) list.push({ mesh: o, r, at: new THREE.Vector3().setFromMatrixPosition(o.matrixWorld) });
+  });
+  return list;
+}
+
+// How much light reaches each corner of a part: less in the creases between
+// parts and underneath. Painted into the colours once, it costs nothing to draw.
+function occlusion(mesh, blockers) {
+  const p = mesh.geometry.attributes.position;
+  const n = mesh.geometry.attributes.normal;
+  const out = new Float32Array(p.count);
+  const normals = new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld);
+  const v = new THREE.Vector3();
+  const facing = new THREE.Vector3();
+  const to = new THREE.Vector3();
+  const centre = new THREE.Vector3().setFromMatrixPosition(mesh.matrixWorld);
+  const span = 0.6 + mesh.getWorldScale(to).length();
+  const near = blockers.filter((b) => b.mesh !== mesh && b.at.distanceTo(centre) < b.r * 3 + span);
+  for (let i = 0; i < p.count; i++) {
+    v.fromBufferAttribute(p, i).applyMatrix4(mesh.matrixWorld);
+    facing.fromBufferAttribute(n, i).applyMatrix3(normals).normalize();
+    let shade = 0;
+    for (const b of near) {
+      to.subVectors(b.at, v);
+      const d2 = to.lengthSq();
+      const r2 = b.r * b.r;
+      if (d2 > r2 * 9 || d2 < r2 * 0.12) continue;
+      const toward = facing.dot(to) / Math.sqrt(d2);
+      if (toward > 0) shade += toward * Math.min(1, r2 / d2) * 0.4;
+    }
+    out[i] = (1 - Math.min(0.4, shade)) * (1 - 0.14 * Math.max(0, -facing.y));
+  }
+  return out;
+}
+
+// Furniture and walls darken a little where they meet the floor. The floor
+// itself, and anything else facing up, is left alone.
+function grounding(mesh) {
+  const p = mesh.geometry.attributes.position;
+  const n = mesh.geometry.attributes.normal;
+  const e = mesh.matrixWorld.elements;
+  const normals = new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld);
+  const facing = new THREE.Vector3();
+  const out = new Float32Array(p.count);
+  for (let i = 0; i < p.count; i++) {
+    const y = e[1] * p.getX(i) + e[5] * p.getY(i) + e[9] * p.getZ(i) + e[13];
+    facing.fromBufferAttribute(n, i).applyMatrix3(normals).normalize();
+    const low = 1 - Math.min(1, Math.max(0, y / 0.55));
+    out[i] = 1 - 0.22 * low * low * (1 - Math.max(0, facing.y)) - 0.08 * Math.max(0, -facing.y);
+  }
+  return out;
 }
 
 // Collapse many little meshes into few, to keep draw calls low. Solid colours
@@ -66,7 +135,8 @@ function merge(meshes, matrixOf, material) {
     normalMatrix.getNormalMatrix(matrix);
     const g = mesh.geometry;
     const p = g.attributes.position;
-    const tint = mesh.material.userData.paint ? mesh.material.color : null;
+    const paint = mesh.material.userData.paint ? mesh.material.color : null;
+    const shade = mesh.userData.shade;
     for (let i = 0; i < p.count; i++) {
       v.fromBufferAttribute(p, i).applyMatrix4(matrix);
       position.push(v.x, v.y, v.z);
@@ -74,8 +144,9 @@ function merge(meshes, matrixOf, material) {
       normal.push(v.x, v.y, v.z);
       uv.push(g.attributes.uv?.getX(i) ?? 0, g.attributes.uv?.getY(i) ?? 0);
       const c = g.attributes.color;
-      if (tint) color.push(tint.r, tint.g, tint.b);
-      else color.push(c?.getX(i) ?? 1, c?.getY(i) ?? 1, c?.getZ(i) ?? 1);
+      const k = shade ? shade[i] : 1;
+      if (paint) color.push(paint.r * k, paint.g * k, paint.b * k);
+      else color.push((c?.getX(i) ?? 1) * k, (c?.getY(i) ?? 1) * k, (c?.getZ(i) ?? 1) * k);
     }
     const count = g.index ? g.index.count : p.count;
     for (let i = 0; i < count; i++) index.push(base + (g.index ? g.index.getX(i) : i));
@@ -106,16 +177,28 @@ function batches(meshes, painted) {
 
 // Merge within each animated node; anything marked `keep` stays separate.
 // ink: outline weight ('thin', 'bold' or null). rim: light the silhouette.
-export function bake(node, { ink = 'thin', rim = false } = {}) {
+// ao: shade creases and undersides.
+export function bake(node, options = {}, blockers = null) {
+  const { ink = 'thin', rim = false, ao = false } = options;
+  const solids = blockers || (ao ? gather(node) : null);
   const painted = rim ? PAINT_RIM : PAINT;
   const loose = node.children.filter((c) => c.isMesh && !c.userData.keep && !c.children.length);
+  if (solids && !node.userData.noShade) {
+    for (const m of loose) if (m.material.userData.paint) m.userData.shade = occlusion(m, solids);
+  }
+  const local = (m) => { m.updateMatrix(); return m.matrix; };
   for (const [material, list] of batches(loose, painted)) {
-    const merged = merge(list, (m) => { m.updateMatrix(); return m.matrix; }, material);
+    const merged = merge(list, local, material);
+    // A hard shadow across a face reads as a stain. Characters still cast one.
+    if (rim) merged.receiveShadow = false;
     list.forEach((m) => node.remove(m));
     node.add(merged);
-    if (material === painted && ink && !node.userData.noInk) outline(merged, ink);
+    if (material !== painted || !ink || node.userData.noInk) continue;
+    // The ink hull is drawn from the big shapes only.
+    const bold = list.filter((m) => !m.userData.fine);
+    if (bold.length) outline(merged, ink, bold.length === list.length ? merged.geometry : merge(bold, local, material).geometry);
   }
-  node.children.forEach((c) => { if (!c.isMesh) bake(c, { ink, rim }); });
+  node.children.forEach((c) => { if (!c.isMesh) bake(c, options, solids); });
   return node;
 }
 
@@ -124,7 +207,9 @@ export function bakeStatic(root, { ink = null, casts = false } = {}) {
   root.updateMatrixWorld(true);
   const loose = [];
   root.traverse((o) => { if (o.isMesh && !o.userData.keep) loose.push(o); });
+  for (const m of loose) m.geometry = forScenery(m.geometry);
   for (const [material, list] of batches(loose, PAINT)) {
+    if (material === PAINT) for (const m of list) m.userData.shade = grounding(m);
     const merged = merge(list, (m) => m.matrixWorld, material);
     merged.castShadow = casts; // walls only catch: a room is not a cave
     list.forEach((m) => m.removeFromParent());
@@ -135,29 +220,56 @@ export function bakeStatic(root, { ink = null, casts = false } = {}) {
 
 // ------------------------------------------------------------------ raccoons
 const FUR = 0x8a8f9c;
+const SADDLE = 0x6f7482;
 const DARK = 0x2b2a33;
 const LIGHT = 0xe4e2dc;
 
 export function raccoonHead(parent) {
   const head = group(parent);
-  ball(head, FUR, [0, 0, 0], 0.175, [1.14, 0.96, 1]);
+  const face = detail(head);
+  // Skull and brow.
+  ball(head, FUR, [0, 0, 0], 0.172, [1.13, 0.95, 1]);
+  ball(face, FUR, [0, 0.05, -0.035], 0.13, [1.2, 0.82, 1]);
   const eyes = group(head, 0, 0.026, -0.165);
-  eyes.userData.noInk = true;
+  eyes.userData.noInk = eyes.userData.noShade = true;
   for (const s of [-1, 1]) {
-    ball(head, DARK, [s * 0.076, 0.014, -0.128], 0.076, [1.15, 0.8, 0.58]).rotation.z = s * 0.35;
-    ball(eyes, 0xffffff, [s * 0.068, 0, 0], 0.039);
-    ball(eyes, 0x17121d, [s * 0.064, -0.002, -0.028], 0.024);
-    ball(eyes, 0xffffff, [s * 0.064 + 0.009, 0.01, -0.05], 0.0075);
-    ball(head, LIGHT, [s * 0.072, 0.09, -0.128], 0.042, [1.35, 0.5, 0.6]).rotation.z = s * 0.2;
-    cone(head, FUR, [s * 0.118, 0.17, 0.01], 0.07, 0.13).rotation.z = -s * 0.32;
-    cone(head, 0xd98ba6, [s * 0.117, 0.163, -0.022], 0.036, 0.08).rotation.z = -s * 0.32;
-    // Cheek tufts.
-    cone(head, LIGHT, [s * 0.185, -0.05, -0.04], 0.05, 0.1).rotation.z = -s * 2.05;
+    // The bandit mask, sweeping back towards the ears.
+    ball(face, DARK, [s * 0.076, 0.012, -0.128], 0.073, [1.18, 0.8, 0.63]).rotation.z = s * 0.35;
+    ball(face, DARK, [s * 0.134, -0.016, -0.094], 0.048, [1.15, 0.7, 0.9]).rotation.z = s * 0.6;
+    // Pale brows and muzzle sides frame it.
+    ball(face, LIGHT, [s * 0.07, 0.092, -0.134], 0.038, [1.4, 0.46, 0.62]).rotation.z = -s * 0.14;
+    ball(face, LIGHT, [s * 0.1, -0.072, -0.108], 0.062, [1.25, 0.72, 0.9]);
+    // Cheek fluff.
+    for (const [x, y, z, a, c] of [[0.184, -0.04, -0.04, 2.02, FUR], [0.172, -0.084, -0.036, 2.45, LIGHT]]) {
+      cone(head, c, [s * x, y, z], 0.042, 0.1).rotation.z = -s * a;
+    }
+    // Ears: a furry shell, pink inside, dark at the tip.
+    cone(head, FUR, [s * 0.118, 0.17, 0.012], 0.072, 0.13).rotation.z = -s * 0.34;
+    cone(face, DARK, [s * 0.1322, 0.2105, 0.012], 0.027, 0.048).rotation.z = -s * 0.34;
+    cone(face, 0xd98ba6, [s * 0.117, 0.163, -0.022], 0.036, 0.08).rotation.z = -s * 0.34;
+    for (const [dy, tilt] of [[0.008, 0.16], [-0.016, -0.1]]) {
+      tube(face, 0xf4f2ee, [s * 0.095, -0.056 + dy, -0.205], 0.0018, 0.1).rotation.z = Math.PI / 2 + s * tilt;
+    }
+    // Eyes: white, brown iris, pupil and two glints, under a heavy lid.
+    ball(eyes, 0xffffff, [s * 0.068, 0, 0], 0.04);
+    ball(eyes, 0x6b3f1e, [s * 0.066, -0.002, -0.025], 0.027);
+    ball(eyes, 0x120d18, [s * 0.065, -0.002, -0.04], 0.018);
+    ball(eyes, 0xffffff, [s * 0.065 + 0.01, 0.011, -0.056], 0.0075);
+    ball(eyes, 0xffffff, [s * 0.065 - 0.008, -0.01, -0.056], 0.0035);
   }
-  ball(head, LIGHT, [0, -0.055, -0.142], 0.078, [1.12, 0.76, 1]);
-  ball(head, 0x14131a, [0, -0.034, -0.222], 0.03, [1.15, 0.85, 1]);
-  ball(head, 0x8a879c, [0.009, -0.025, -0.248], 0.008);
-  head.userData.mouth = ball(head, 0x3a1218, [0, -0.096, -0.186], 0.028, [1.3, 0.15, 0.6]);
+  // Snout, whisker pads, a glossy nose and a chin.
+  ball(face, FUR, [0, -0.006, -0.148], 0.058, [0.85, 0.85, 1.15]);
+  ball(head, LIGHT, [0, -0.056, -0.15], 0.072, [1.15, 0.76, 1.05]);
+  for (const s of [-1, 1]) ball(face, LIGHT, [s * 0.03, -0.064, -0.192], 0.036, [1.05, 0.85, 0.9]);
+  ball(head, 0x14131a, [0, -0.034, -0.229], 0.029, [1.2, 0.86, 0.95]);
+  ball(face, 0xa8a4c0, [0.01, -0.022, -0.255], 0.0068);
+  ball(head, LIGHT, [0, -0.118, -0.128], 0.044, [1.2, 0.7, 1]);
+  // A little forelock, and the stripe down the brow.
+  for (const [x, a, h] of [[0, 0, 0.074], [-0.026, 0.5, 0.056], [0.026, -0.5, 0.056]]) {
+    cone(face, FUR, [x, 0.166, -0.05], 0.022, h).rotation.set(-0.55, 0, a);
+  }
+  ball(face, DARK, [0, 0.084, -0.155], 0.018, [0.6, 1.8, 0.75]).rotation.x = -0.55;
+  head.userData.mouth = ball(head, 0x3a1218, [0, -0.099, -0.2], 0.028, [1.3, 0.15, 0.6]);
   head.userData.mouth.userData.keep = true;
   head.userData.eyes = eyes;
   return head;
@@ -170,7 +282,7 @@ export function striped(parent, segments, radius) {
   const tail = group(parent);
   const links = [];
   for (let i = 0; i < segments; i++) {
-    const link = ball(tail, i % 2 ? DARK : FUR, [0, 0, 0], radius * (1 - i * 0.055), [1, 1, 1.25]);
+    const link = ball(tail, i % 2 ? DARK : FUR, [0, 0, 0], radius * (1 - i * 0.05), [1, 1, 1.35]);
     link.userData.keep = true;
     outline(link, 'bold');
     links.push(link);
@@ -189,37 +301,44 @@ function wear(body, head, flair) {
   const gold = 0xffc93c;
   switch (flair) {
     case 'shades':
-      for (const s of [-1, 1]) box(head, 0x14101c, [s * 0.068, 0.028, -0.222], [0.1, 0.055, 0.016]);
-      box(head, 0x14101c, [0, 0.045, -0.222], [0.05, 0.012, 0.012]);
-      for (const s of [-1, 1]) box(head, 0x8fd8ff, [s * 0.082, 0.042, -0.232], [0.03, 0.01, 0.004]);
+      for (const s of [-1, 1]) {
+        box(head, 0x14101c, [s * 0.07, 0.028, -0.232], [0.102, 0.058, 0.016]);
+        box(head, 0x8fd8ff, [s * 0.086, 0.044, -0.243], [0.028, 0.01, 0.004]);
+        box(head, 0x14101c, [s * 0.13, 0.036, -0.18], [0.012, 0.012, 0.11]).rotation.y = -s * 0.5;
+      }
+      box(head, 0x14101c, [0, 0.046, -0.234], [0.05, 0.012, 0.012]);
       break;
     case 'bow':
-      for (const s of [-1, 1]) cone(body, 0xe63956, [s * 0.05, 0.33, -0.34], 0.045, 0.09).rotation.z = s * Math.PI / 2;
-      ball(body, 0x9b1f36, [0, 0.33, -0.345], 0.022);
+      for (const s of [-1, 1]) cone(body, 0xe63956, [s * 0.052, 0.33, -0.345], 0.046, 0.095).rotation.z = s * Math.PI / 2;
+      ball(body, 0x9b1f36, [0, 0.33, -0.35], 0.023);
       break;
     case 'cap':
-      ball(head, 0x2f7fd6, [0, 0.12, 0.01], 0.135, [1, 0.62, 1]);
-      box(head, 0x1b4f9c, [0, 0.12, 0.17], [0.15, 0.02, 0.13]).rotation.x = -0.15;
-      ball(head, gold, [0, 0.205, 0.01], 0.016);
+      ball(head, 0x2f7fd6, [0, 0.12, 0.01], 0.138, [1, 0.64, 1]);
+      box(head, 0x1b4f9c, [0, 0.12, 0.175], [0.15, 0.022, 0.13]).rotation.x = -0.15;
+      ball(head, gold, [0, 0.207, 0.01], 0.016);
       break;
     case 'chain':
-      for (let i = 0; i < 12; i++) {
-        const a = (i / 12) * Math.PI * 2;
-        ball(body, gold, [Math.sin(a) * 0.125, 0.315 - Math.max(0, Math.cos(a)) * 0.075, -0.19 - Math.cos(a) * 0.12], 0.022);
+      for (let i = 0; i < 18; i++) {
+        const a = (i / 18) * Math.PI * 2;
+        ball(body, gold, [Math.sin(a) * 0.128, 0.315 - Math.max(0, Math.cos(a)) * 0.078, -0.19 - Math.cos(a) * 0.128], 0.018);
       }
-      tube(body, gold, [0, 0.19, -0.325], 0.048, 0.014).rotation.x = Math.PI / 2;
+      tube(body, gold, [0, 0.185, -0.335], 0.048, 0.016).rotation.x = Math.PI / 2;
+      ball(body, 0xffe98a, [0, 0.185, -0.346], 0.02, [1, 1, 0.4]);
       break;
     case 'flowers':
-      for (let i = 0; i < 9; i++) {
-        const a = (i / 9) * Math.PI * 2;
-        const at = [Math.sin(a) * 0.12, 0.145 + Math.cos(a) * 0.012, Math.cos(a) * 0.11];
-        ball(head, [0xff5d8f, 0xffd23f, 0x9d7bff, 0xffffff][i % 4], at, 0.036, [1, 0.7, 1]);
+      for (let i = 0; i < 11; i++) {
+        const a = (i / 11) * Math.PI * 2;
+        const at = [Math.sin(a) * 0.125, 0.15 + Math.cos(a) * 0.012, Math.cos(a) * 0.115];
+        const color = [0xff5d8f, 0xffd23f, 0x9d7bff, 0xffffff][i % 4];
+        for (let k = 0; k < 4; k++) ball(head, color, [at[0] + Math.sin(k * 1.57) * 0.02, at[1], at[2] + Math.cos(k * 1.57) * 0.02], 0.018, [1, 0.6, 1]);
+        ball(head, 0xffa62b, [at[0], at[1] + 0.01, at[2]], 0.012);
       }
       break;
     case 'wings':
       for (const s of [-1, 1]) {
         ball(body, 0xe8f6ff, [s * 0.2, 0.48, 0.1], 0.14, [0.9, 1.15, 0.12]).rotation.set(0.35, s * 0.5, -s * 0.6);
         ball(body, 0xc9e8ff, [s * 0.17, 0.33, 0.14], 0.09, [0.9, 1, 0.12]).rotation.set(0.35, s * 0.5, -s * 1.2);
+        ball(body, 0xffffff, [s * 0.23, 0.53, 0.085], 0.06, [0.8, 1.2, 0.12]).rotation.set(0.35, s * 0.5, -s * 0.6);
       }
       break;
     case 'halo': {
@@ -228,44 +347,61 @@ function wear(body, head, flair) {
       break;
     }
     case 'royal':
-      tube(head, gold, [0, 0.165, 0], 0.085, 0.05);
+      turn(head, gold, [0, 0.14, 0], [[0.082, 0], [0.086, 0.02], [0.082, 0.05]], { soft: false });
       for (let i = 0; i < 6; i++) {
         const a = (i / 6) * Math.PI * 2;
         cone(head, gold, [Math.sin(a) * 0.075, 0.215, Math.cos(a) * 0.075], 0.022, 0.06);
+        ball(head, gold, [Math.sin(a) * 0.075, 0.248, Math.cos(a) * 0.075], 0.01);
       }
       ball(head, 0xe63956, [0, 0.168, -0.087], 0.018);
       break;
     case 'wizard':
-      tube(head, 0x4a2a8a, [0, 0.14, 0.01], 0.17, 0.02);
+      turn(head, 0x4a2a8a, [0, 0.13, 0.01], [[0.001, 0], [0.175, 0.004], [0.18, 0.016], [0.11, 0.024], [0.001, 0.024]], { soft: false });
       cone(head, 0x6a3fc0, [0, 0.31, 0.03], 0.11, 0.34).rotation.x = 0.16;
       for (const [x, y, z] of [[0.05, 0.22, -0.07], [-0.04, 0.33, -0.03], [0.02, 0.4, 0.05]]) ball(head, gold, [x, y, z], 0.016);
-      ring(head, gold, [0.072, 0.028, -0.215], 0.05, false);
-      cone(head, 0xe4e2dc, [0, -0.19, -0.14], 0.08, 0.2).rotation.x = Math.PI + 0.25;
+      ring(head, gold, [0.072, 0.028, -0.228], 0.05, false);
+      for (const [x, y, r] of [[0, -0.16, 0.075], [-0.05, -0.13, 0.05], [0.05, -0.13, 0.05]]) cone(head, 0xe4e2dc, [x, y - r, -0.14], r * 0.9, r * 2.4).rotation.x = Math.PI + 0.25;
       break;
     default:
   }
 }
 
+const BARREL = [[0.001, -0.25], [0.085, -0.236], [0.135, -0.19], [0.162, -0.1], [0.17, 0.02], [0.186, 0.14], [0.17, 0.235], [0.115, 0.29], [0.001, 0.31]];
+
 export function makeRaccoon(color, flair = '') {
   const root = new THREE.Group();
   const body = group(root);
-  ball(body, FUR, [0, 0.25, 0.02], 0.2, [1, 0.92, 1.45]);
-  ball(body, LIGHT, [0, 0.2, -0.08], 0.14, [1, 0.8, 1.2]);
+  // One smooth barrel from chest to rump, with a darker back and pale front.
+  const barrel = turn(body, FUR, [0, 0.252, 0], BARREL, { squash: 0.95, around: 28 });
+  barrel.rotation.x = Math.PI / 2;
+  barrel.scale.x = 1.07;
+  barrel.userData.round = 0.17;
+  const coat = detail(body);
+  ball(coat, SADDLE, [0, 0.37, 0.055], 0.11, [1.1, 0.52, 1.85]);
+  ball(coat, LIGHT, [0, 0.19, -0.07], 0.135, [1.02, 0.8, 1.3]);
+  ball(coat, LIGHT, [0, 0.272, -0.2], 0.084, [1.2, 1.05, 0.78]); // a fluffy chest
+  for (const [x, y, a] of [[-0.058, 0.226, 0.5], [0, 0.208, 0], [0.058, 0.226, -0.5]]) {
+    cone(coat, LIGHT, [x, y, -0.244], 0.028, 0.085).rotation.set(-2.65, 0, a);
+  }
+  for (const s of [-1, 1]) ball(coat, FUR, [s * 0.137, 0.228, 0.15], 0.084, [0.7, 1.08, 1.15]); // haunches
   const head = raccoonHead(body);
   head.position.set(0, 0.445, -0.235);
   head.scale.setScalar(1.12);
   wear(body, head, flair);
+  // A neckerchief in the player's colour, knotted.
   const scarf = ring(body, color, [0, 0.34, -0.2], 0.12);
   scarf.rotation.x = Math.PI / 2 - 0.5;
-  box(body, color, [0.08, 0.26, -0.29], [0.06, 0.14, 0.02]);
+  cone(body, color, [0.056, 0.262, -0.302], 0.036, 0.12).rotation.set(0.35, 0, Math.PI - 0.25);
+  ball(body, color, [0.046, 0.314, -0.298], 0.03);
   const legs = [[-1, -1], [1, -1], [-1, 1], [1, 1]].map(([sx, sz]) => {
     const hip = group(root, sx * 0.12, 0.18, sz * 0.17);
-    tube(hip, DARK, [0, -0.09, 0], 0.045, 0.18);
-    ball(hip, DARK, [0, -0.17, -0.025], 0.055, [1, 0.6, 1.4]);
+    ball(hip, DARK, [0, -0.08, 0], 0.05, [1, 1.9, 1]);
+    ball(hip, DARK, [0, -0.165, -0.026], 0.05, [1.05, 0.64, 1.3]);
+    for (const t of [-1, 0, 1]) ball(hip, 0x3d3c49, [t * 0.027, -0.173, -0.086 + Math.abs(t) * 0.01], 0.018, [1, 0.8, 1.2]);
     return hip;
   });
-  const tail = striped(body, 7, 0.085);
-  tail.position.set(0, 0.28, 0.28);
+  const tail = striped(body, 8, 0.084);
+  tail.position.set(0, 0.28, 0.27);
   let phase = 0;
   const seed = Math.random() * 5;
   root.userData.animate = (dt, { moving, stun, time, mic }) => {
@@ -276,97 +412,128 @@ export function makeRaccoon(color, flair = '') {
     body.rotation.z = stun ? Math.sin(time * 22) * 0.25 : 0;
     head.userData.mouth.scale.y = 0.004 + mic * 0.055;
     head.rotation.x = -mic * 0.25;
-    curlTail(tail, time);
+    curlTail(tail, time, 1, 0.056);
   };
-  return bake(root, { ink: 'bold', rim: true });
+  curlTail(tail, 0, 1, 0.056);
+  return bake(root, { ink: 'bold', rim: true, ao: true });
 }
 
 // ------------------------------------------------------------------ the guy
 const COAT = 0xb8935a;
+const TROUSER = 0x3b3f52;
+const GLOVE = 0x4d4858;
 
 function makeHat(neck, id) {
   const g = group(neck, 0, 0.19, 0.01);
-  const brim = (color, r) => tube(g, color, [0, 0.01, 0], r, 0.025);
+  const brim = (color, r) => turn(g, color, [0, 0, 0], [[0.001, 0], [r - 0.03, 0.002], [r, 0.022], [r - 0.014, 0.034], [r - 0.07, 0.02], [0.001, 0.024]], { soft: false, around: 40 });
   switch (id) {
     case 'tophat':
       brim(0x17171c, 0.31);
-      tube(g, 0x17171c, [0, 0.21, 0], 0.19, 0.4);
-      tube(g, 0xc0293c, [0, 0.06, 0], 0.196, 0.06);
+      turn(g, 0x17171c, [0, 0.01, 0], [[0.188, 0], [0.176, 0.2], [0.194, 0.39], [0.18, 0.405], [0.001, 0.41]], { soft: false });
+      turn(g, 0xc0293c, [0, 0.03, 0], [[0.192, 0], [0.188, 0.065]], { soft: false });
       break;
     case 'cone':
       box(g, 0xff7b25, [0, 0.02, 0], [0.46, 0.04, 0.46]);
-      cone(g, 0xff7b25, [0, 0.28, 0], 0.18, 0.5);
-      tube(g, 0xffffff, [0, 0.2, 0], 0.128, 0.07);
+      turn(g, 0xff7b25, [0, 0.03, 0], [[0.18, 0], [0.035, 0.5], [0.001, 0.52]], { soft: false });
+      turn(g, 0xffffff, [0, 0.19, 0], [[0.138, 0], [0.114, 0.08]], { soft: false });
       break;
     case 'crown':
-      tube(g, 0xffc93c, [0, 0.07, 0], 0.2, 0.12);
+      turn(g, 0xffc93c, [0, 0.01, 0], [[0.196, 0], [0.206, 0.025], [0.192, 0.12]], { soft: false });
       for (let i = 0; i < 7; i++) {
         const a = (i / 7) * Math.PI * 2;
-        cone(g, 0xffc93c, [Math.cos(a) * 0.18, 0.18, Math.sin(a) * 0.18], 0.045, 0.12);
-        ball(g, 0xe63956, [Math.cos(a) * 0.205, 0.07, Math.sin(a) * 0.205], 0.022);
+        cone(g, 0xffc93c, [Math.cos(a) * 0.182, 0.18, Math.sin(a) * 0.182], 0.045, 0.12);
+        ball(g, 0xfff2a8, [Math.cos(a) * 0.182, 0.242, Math.sin(a) * 0.182], 0.017);
+        ball(g, i % 2 ? 0xe63956 : 0x37a7ff, [Math.cos(a) * 0.203, 0.07, Math.sin(a) * 0.203], 0.024, [1, 1.3, 1]);
       }
       break;
     case 'chef':
-      tube(g, 0xf4f4f8, [0, 0.11, 0], 0.18, 0.2);
-      ball(g, 0xf4f4f8, [0, 0.27, 0], 0.24, [1.1, 0.75, 1.1]);
+      turn(g, 0xf4f4f8, [0, 0.01, 0], [[0.186, 0], [0.178, 0.2]], { soft: false });
+      ball(g, 0xf4f4f8, [0, 0.27, 0], 0.2, [1.15, 0.78, 1.15]);
+      for (let i = 0; i < 6; i++) ball(g, 0xf4f4f8, [Math.cos(i * 1.05) * 0.15, 0.27, Math.sin(i * 1.05) * 0.15], 0.11);
       break;
     case 'santa':
-      tube(g, 0xf4f4f8, [0, 0.03, 0], 0.23, 0.09);
+      for (let i = 0; i < 18; i++) ball(g, 0xf4f4f8, [Math.cos(i * 0.35) * 0.21, 0.035, Math.sin(i * 0.35) * 0.21], 0.05);
       cone(g, 0xc0293c, [0.02, 0.24, 0.03], 0.21, 0.4).rotation.set(0.35, 0, -0.3);
-      ball(g, 0xf4f4f8, [0.11, 0.4, 0.12], 0.065);
+      ball(g, 0xf4f4f8, [0.11, 0.4, 0.12], 0.068);
       break;
     case 'propeller': {
       ball(g, 0x37a7ff, [0, 0, 0], 0.22, [1, 0.65, 1]);
+      for (let i = 0; i < 4; i++) ball(g, i % 2 ? 0xffc62e : 0xff4d6d, [Math.cos(i * 1.57) * 0.11, 0.08, Math.sin(i * 1.57) * 0.11], 0.075, [1, 0.62, 1]);
       tube(g, 0xffc62e, [0, 0.18, 0], 0.018, 0.1);
       const rotor = group(g, 0, 0.24, 0);
-      box(rotor, 0xff4d6d, [0, 0, 0], [0.5, 0.015, 0.07]);
+      for (const s of [-1, 1]) ball(rotor, s > 0 ? 0xff4d6d : 0x7be04a, [s * 0.13, 0, 0], 0.13, [1, 0.07, 0.3]);
+      ball(rotor, 0xffc62e, [0, 0.01, 0], 0.026);
       g.userData.rotor = rotor;
       break;
     }
     case 'plunger':
-      cone(g, 0xc0392b, [0, 0.09, 0], 0.19, 0.19);
-      tube(g, 0xd9b45b, [0, 0.36, 0], 0.028, 0.42);
+      turn(g, 0xc0392b, [0, 0, 0], [[0.19, 0], [0.175, 0.07], [0.09, 0.13], [0.04, 0.17], [0.001, 0.175]]);
+      tube(g, 0xd9b45b, [0, 0.37, 0], 0.028, 0.42);
+      ball(g, 0xd9b45b, [0, 0.58, 0], 0.028);
       break;
-    default: // the classic fedora
+    default: // the classic fedora, dented
       brim(0x4b3b2e, 0.34);
-      tube(g, 0x4b3b2e, [0, 0.11, 0], 0.19, 0.19);
-      tube(g, 0x1c1c22, [0, 0.05, 0], 0.196, 0.055);
+      turn(g, 0x4b3b2e, [0, 0.015, 0], [[0.196, 0], [0.19, 0.08], [0.172, 0.17], [0.125, 0.212], [0.06, 0.19], [0.001, 0.182]], { around: 40 });
+      turn(g, 0x1c1c22, [0, 0.03, 0], [[0.2, 0], [0.197, 0.055]], { soft: false, around: 40 });
   }
   return g;
 }
 
 export function makeGuy(style = {}) {
   const fabric = style.coat ?? COAT;
-  const lapel = new THREE.Color(fabric).multiplyScalar(0.72).getHex();
+  const lapel = tint(fabric, 0.72);
   const root = new THREE.Group();
   const lower = group(root);
   const legs = [-1, 1].map((s) => {
     const hip = group(lower, s * 0.15, 0.62, 0);
-    tube(hip, 0x3b3f52, [0, -0.26, 0], 0.11, 0.52);
-    ball(hip, 0x2a1c14, [0, -0.54, -0.07], 0.13, [1.05, 0.65, 1.6]);
+    const small = detail(hip);
+    ball(small, TROUSER, [0, -0.03, 0], 0.116);
+    limb(hip, TROUSER, [0, -0.25, 0], 0.118, 0.47);
+    ring(small, 0x30333f, [0, -0.47, 0], 0.09);
+    ball(hip, 0x2a1c14, [0, -0.545, -0.05], 0.115, [1.02, 0.66, 1.65]);
+    ball(small, 0x3a281c, [0, -0.548, -0.172], 0.08, [1.25, 0.7, 1]);
+    ball(small, 0x140e0a, [0, -0.602, -0.06], 0.12, [1.04, 0.2, 1.72]); // sole
+    for (const z of [-0.075, -0.112]) box(small, 0xd9cfb8, [0, -0.468, z], [0.09, 0.01, 0.012]);
     return hip;
   });
 
   const torso = group(root, 0, 0.52, 0); // pivots at the hips
   const coat = new THREE.Group();
   torso.add(coat);
-  const profile = [[0.47, -0.12], [0.45, 0.1], [0.34, 0.45], [0.33, 0.7], [0.38, 0.95], [0.32, 1.08], [0.18, 1.16]];
-  const lathe = new THREE.Mesh(
-    new THREE.LatheGeometry(profile.map(([r, y]) => new THREE.Vector2(r, y)), 28),
-    mat(fabric),
-  );
-  coat.add(lathe);
-  for (const side of [-1, 1]) {
-    box(coat, lapel, [side * 0.22, 0.24, -0.355], [0.17, 0.045, 0.05]).rotation.set(0.25, side * 0.55, 0);
-  }
-  ring(coat, lapel, [0, 0.47, 0], 0.345).scale.z = 0.15;
-  box(coat, 0xffd86b, [0, 0.47, -0.36], [0.11, 0.09, 0.03]);
-  for (const y of [0.14, 0.66, 0.84]) ball(coat, DARK, [0.02, y, y < 0.3 ? -0.45 : -0.38], 0.032);
+  const profile = [[0.47, -0.12], [0.462, 0.02], [0.418, 0.18], [0.352, 0.42], [0.33, 0.62], [0.35, 0.8], [0.398, 0.93], [0.402, 1], [0.356, 1.07], [0.25, 1.135], [0.15, 1.18]];
+  // How wide the coat is at a height, for pinning things to it.
+  const radius = (y) => {
+    const i = Math.max(1, profile.findIndex(([, at]) => at >= y));
+    const [r0, y0] = profile[i - 1];
+    const [r1, y1] = profile[i];
+    return r0 + ((r1 - r0) * (y - y0)) / (y1 - y0);
+  };
+  const front = (x, y, out = 0.006) => -Math.sqrt(Math.max(0, radius(y) ** 2 - x * x)) - out;
+  turn(coat, fabric, [0, 0, 0], profile, { around: 36 });
+  const trimmings = detail(coat);
   for (const s of [-1, 1]) {
-    box(coat, lapel, [s * 0.13, 0.98, -0.32], [0.14, 0.3, 0.04]).rotation.set(-0.15, s * 0.3, s * 0.45);
-    box(coat, lapel, [s * 0.17, 1.16, -0.1], [0.2, 0.14, 0.05]).rotation.set(0.5, s * 0.7, s * 0.3);
+    box(trimmings, lapel, [s * 0.29, 1.108, 0.01], [0.13, 0.022, 0.1]).rotation.z = -s * 0.5;
+    ball(trimmings, 0xffd86b, [s * 0.25, 1.14, 0.01], 0.015);
+    // Pocket flaps with a button each.
+    box(trimmings, lapel, [s * 0.19, 0.27, front(0.19, 0.27, 0.01)], [0.17, 0.052, 0.03]).rotation.y = -s * 0.55;
+    ball(trimmings, DARK, [s * 0.19, 0.265, front(0.19, 0.265, 0.026)], 0.016);
+    // Lapels, collar and the shirt points showing.
+    box(coat, lapel, [s * 0.13, 0.98, -0.362], [0.14, 0.3, 0.04]).rotation.set(-0.15, s * 0.3, s * 0.45);
+    box(trimmings, tint(fabric, 0.86), [s * 0.17, 1.16, -0.1], [0.2, 0.14, 0.05]).rotation.set(0.5, s * 0.7, s * 0.3);
+    box(trimmings, 0xf4efe6, [s * 0.052, 1.125, front(0.052, 1.125)], [0.085, 0.06, 0.02]).rotation.set(0.45, -s * 0.3, s * 0.6);
+    for (const y of [0.11, 0.27, 0.66, 0.8]) {
+      ball(trimmings, DARK, [s * 0.066, y, front(0.066, y, 0.004)], 0.026, [1, 1, 0.55]);
+      ball(trimmings, 0x77748a, [s * 0.066, y, front(0.066, y, 0.019)], 0.006);
+    }
   }
-  box(coat, 0xc0293c, [0, 0.93, -0.375], [0.06, 0.26, 0.02]);
+  // Belt and buckle.
+  turn(coat, lapel, [0, 0.435, 0], [[radius(0.435) + 0.012, 0], [radius(0.47) + 0.018, 0.035], [radius(0.505) + 0.012, 0.07]], { soft: false, around: 36 });
+  box(coat, 0xffd86b, [0, 0.47, front(0, 0.47, 0.028)], [0.125, 0.098, 0.022]);
+  box(trimmings, lapel, [0, 0.47, front(0, 0.47, 0.042)], [0.064, 0.05, 0.01]);
+  // Tie, its knot, and a pocket square.
+  box(coat, 0xc0293c, [0, 0.93, front(0, 0.93, 0.004)], [0.062, 0.24, 0.022]);
+  ball(trimmings, 0x9b1f36, [0, 1.068, front(0, 1.068, 0.022)], 0.036, [1.1, 0.85, 0.7]);
+  box(trimmings, 0xf4efe6, [-0.19, 0.83, front(0.19, 0.83, 0.008)], [0.07, 0.035, 0.014]).rotation.y = 0.55;
 
   // Passengers peek out between the buttons when they talk.
   const peeker = (y, z) => {
@@ -381,44 +548,64 @@ export function makeGuy(style = {}) {
     g.visible = false;
     return g;
   };
-  const peek = { legs: peeker(0.05, -0.455), arms: peeker(0.66, -0.345) };
+  const peek = { legs: peeker(0.05, -0.475), arms: peeker(0.66, -0.36) };
 
   // The "face": a raccoon in a hat, glasses and a moustache.
   const neck = group(torso, 0, 1.3, -0.02);
+  tube(neck, FUR, [0, -0.13, 0.02], 0.11, 0.13);
   const head = raccoonHead(neck);
   head.scale.setScalar(1.45);
   for (const s of [-1, 1]) {
-    ring(neck, 0x1c1c22, [s * 0.095, 0.035, -0.29], 0.062, false);
-    ball(neck, 0x4a2c17, [s * 0.065, -0.095, -0.305], 0.05, [1.5, 0.55, 0.6]).rotation.z = -s * 0.35;
+    ring(neck, 0x1c1c22, [s * 0.098, 0.036, -0.315], 0.064, false);
+    box(neck, 0x1c1c22, [s * 0.19, 0.04, -0.23], [0.012, 0.012, 0.17]).rotation.y = -s * 0.42;
+    // A handlebar moustache.
+    ball(neck, 0x4a2c17, [s * 0.03, -0.092, -0.335], 0.034, [1.35, 0.72, 0.8]);
+    cone(neck, 0x4a2c17, [s * 0.098, -0.096, -0.318], 0.032, 0.13).rotation.z = -s * (Math.PI / 2 - 0.3);
   }
-  box(neck, 0x1c1c22, [0, 0.05, -0.3], [0.07, 0.012, 0.012]);
+  box(neck, 0x1c1c22, [0, 0.05, -0.318], [0.07, 0.012, 0.012]);
   const hat = makeHat(neck, style.hat);
 
   const arms = {};
   for (const side of ['left', 'right']) {
-    const sleeve = new THREE.Mesh(TUBE, mat(fabric));
+    const inward = side === 'left' ? 1 : -1;
+    const piece = (geometry, color) => {
+      const m = new THREE.Mesh(geometry, mat(color));
+      m.userData.keep = true;
+      m.castShadow = true;
+      outline(m, 'bold');
+      root.add(m);
+      return m;
+    };
+    const shoulder = piece(PEBBLE, fabric);
+    shoulder.scale.setScalar(0.092);
+    const upper = piece(TUBE, fabric);
+    const elbow = piece(PEBBLE, fabric);
+    elbow.scale.setScalar(0.07);
+    const fore = piece(TUBE, fabric);
+    const cuff = piece(TUBE, lapel);
     const paw = new THREE.Group();
-    ball(paw, 0x4d4858, [0, 0, 0], 0.095, [1, 0.8, 1.1]);
-    for (let i = -1; i <= 1; i++) ball(paw, 0x4d4858, [i * 0.055, 0, -0.1], 0.038);
-    const cuff = new THREE.Mesh(TUBE, mat(lapel));
-    sleeve.userData.keep = cuff.userData.keep = true;
-    outline(sleeve, 'bold');
-    outline(cuff, 'bold');
-    root.add(sleeve, paw, cuff);
-    arms[side] = { sleeve, paw, cuff };
+    ball(paw, GLOVE, [0, 0, 0], 0.088, [1.05, 0.78, 1.08]);
+    for (const i of [-1.5, -0.5, 0.5, 1.5]) ball(paw, GLOVE, [i * 0.04, -0.006, -0.098], 0.027, [1, 0.95, 1.75]);
+    ball(paw, GLOVE, [inward * 0.086, -0.008, -0.034], 0.031, [1, 1, 1.6]).rotation.y = inward * 0.6;
+    ball(detail(paw), 0x625c70, [0, -0.052, -0.022], 0.048, [1.15, 0.38, 1.05]);
+    // Shaded on its own: it has not been put at the end of an arm yet.
+    bake(paw, { ink: 'bold', rim: true, ao: true });
+    root.add(paw);
+    arms[side] = { shoulder, upper, elbow, fore, cuff, paw };
   }
 
   const tail = striped(root, 8, 0.11);
   tail.position.set(0.05, 0.42, 0.4);
 
   root.userData = { torso, neck, head, coat, lower, legs, arms, tail, peek, hat };
-  return bake(root, { ink: 'bold', rim: true });
+  return bake(root, { ink: 'bold', rim: true, ao: true });
 }
 
 const shoulderV = new THREE.Vector3();
 const handV = new THREE.Vector3();
 const elbowV = new THREE.Vector3();
 const wristV = new THREE.Vector3();
+const cuffV = new THREE.Vector3();
 
 // state: { side/ahead lean, hop, phase, speed, headYaw, headPitch, shoulders, hands (root space), tail, mics }
 export function poseGuy(guy, s, time) {
@@ -435,12 +622,20 @@ export function poseGuy(guy, s, time) {
     const arm = u.arms[side];
     shoulderV.set(...s.shoulders[side]);
     handV.set(...s.hands[side]);
-    wristV.copy(handV).lerp(shoulderV, 0.09);
-    elbowV.copy(handV).lerp(shoulderV, 0.22);
-    stretch(arm.sleeve, shoulderV, wristV, 0.062);
-    stretch(arm.cuff, elbowV, wristV, 0.078);
+    // A soft elbow that sags and bows outward, straightening as the arm reaches.
+    const slack = Math.max(0.15, Math.min(1, 1.3 - shoulderV.distanceTo(handV)));
+    elbowV.lerpVectors(shoulderV, handV, 0.5);
+    elbowV.y -= 0.14 * slack;
+    elbowV.x += (side === 'left' ? -0.11 : 0.11) * slack;
+    wristV.lerpVectors(handV, elbowV, 0.18);
+    cuffV.lerpVectors(handV, elbowV, 0.46);
+    arm.shoulder.position.copy(shoulderV);
+    arm.elbow.position.copy(elbowV);
+    stretch(arm.upper, shoulderV, elbowV, 0.072);
+    stretch(arm.fore, elbowV, wristV, 0.063);
+    stretch(arm.cuff, cuffV, wristV, 0.077);
     arm.paw.position.copy(handV);
-    arm.paw.quaternion.copy(arm.sleeve.quaternion);
+    arm.paw.quaternion.copy(arm.fore.quaternion);
     arm.paw.rotateX(Math.PI / 2);
   }
   u.tail.visible = s.tail;
@@ -455,23 +650,36 @@ export function poseGuy(guy, s, time) {
 // The coat on its own, crumpled on the floor.
 export function makeCoatPile(fabric = COAT) {
   const g = new THREE.Group();
-  const lapel = new THREE.Color(fabric).multiplyScalar(0.72).getHex();
+  const lapel = tint(fabric, 0.72);
   ball(g, fabric, [0, 0.1, 0], 0.5, [1.1, 0.26, 0.9]);
   ball(g, fabric, [0.3, 0.17, 0.12], 0.25, [1.2, 0.55, 1]);
   ball(g, lapel, [-0.25, 0.17, -0.1], 0.22, [1.3, 0.5, 0.8]);
-  tube(g, fabric, [-0.5, 0.07, 0.25], 0.09, 0.5).rotation.z = Math.PI / 2;
-  tube(g, fabric, [0.52, 0.07, -0.25], 0.09, 0.5).rotation.set(0, 0.8, Math.PI / 2);
-  tube(g, 0x4b3b2e, [0.1, 0.22, -0.3], 0.3, 0.025).rotation.x = 0.25;
-  tube(g, 0x4b3b2e, [0.1, 0.3, -0.32], 0.17, 0.17).rotation.x = 0.25;
-  return bake(g, { ink: 'bold', rim: true });
+  ball(g, tint(fabric, 0.86), [-0.14, 0.14, 0.24], 0.2, [1.4, 0.46, 0.8]);
+  ball(g, tint(fabric, 0.93), [0.12, 0.21, -0.05], 0.16, [1.2, 0.5, 1]);
+  for (const [x, z, a] of [[-0.5, 0.25, 0], [0.52, -0.25, 0.8]]) {
+    tube(g, fabric, [x, 0.07, z], 0.09, 0.5).rotation.set(0, a, Math.PI / 2);
+    tube(g, lapel, [x + Math.cos(a) * 0.23 * Math.sign(x), 0.07, z - Math.sin(a) * 0.23 * Math.sign(x)], 0.098, 0.07).rotation.set(0, a, Math.PI / 2);
+  }
+  for (const [x, z] of [[0.05, 0.3], [0.2, 0.28]]) ball(g, DARK, [x, 0.22, z], 0.028, [1, 0.5, 1]);
+  const hat = group(g, 0.1, 0.22, -0.3);
+  hat.rotation.x = 0.25;
+  turn(hat, 0x4b3b2e, [0, 0, 0], [[0.001, 0], [0.27, 0.002], [0.3, 0.022], [0.28, 0.034], [0.2, 0.02], [0.001, 0.024]], { soft: false, around: 40 });
+  turn(hat, 0x4b3b2e, [0, 0.015, 0], [[0.176, 0], [0.17, 0.07], [0.152, 0.15], [0.11, 0.19], [0.05, 0.17], [0.001, 0.163]]);
+  turn(hat, 0x1c1c22, [0, 0.028, 0], [[0.18, 0], [0.177, 0.048]], { soft: false });
+  return bake(g, { ink: 'bold', rim: true, ao: true });
 }
 
 // ------------------------------------------------------------------ guests
 const SKIN = [0xf2c9a0, 0xdaa06d, 0xb9764b, 0x8d5a3b, 0xf6d7bd];
 const OUTFIT = [0x2e3a59, 0x7b2d43, 0x2f6b5a, 0x6a4c93, 0x1f1f27, 0xa8552f, 0x356d8c, 0x8c8c2f];
 const HAIR = [0x2a1a10, 0xd9b45b, 0x8b8b90, 0x6b3015, 0xf0f0f0];
+const TROUSERS = [0x23232b, 0x2b2f45, 0x3a2f2a];
+const IRIS = [0x4a2c17, 0x2f6b8f, 0x3f7a4a];
 
 const HOSTS = { mansion: 0x9b2f8f, museum: 0x7a6a3f, cruise: 0x1b2f5c, casino: 0x6b1fa0 };
+
+// The outline of a head from the chin up.
+const FACE = [[0.001, -0.215], [0.095, -0.205], [0.172, -0.168], [0.214, -0.108], [0.232, -0.02], [0.238, 0.062], [0.224, 0.15], [0.176, 0.222], [0.096, 0.262], [0.001, 0.274]];
 
 export function makeNpc(kind, look, venue = 'mansion') {
   const root = new THREE.Group();
@@ -479,92 +687,190 @@ export function makeNpc(kind, look, venue = 'mansion') {
   const boss = kind === 'host' ? venue : '';
   const control = kind === 'control';
   const outfit = control ? 0x6f7a3a : kind === 'guard' ? 0x1e2a4a : boss ? HOSTS[venue] : kind === 'waiter' ? 0xf1efe8 : OUTFIT[look % OUTFIT.length];
+  const trim = tint(outfit, 0.72);
   const gown = boss === 'mansion' || (kind === 'guest' && look % 2 === 1);
   const big = kind === 'guard' ? 1.2 : control ? 1.15 : 1;
+  const trousers = control ? 0x4a5026 : kind === 'guard' ? 0x141c33 : TROUSERS[look % TROUSERS.length];
   const body = group(root);
   const legs = [-1, 1].map((s) => {
     const hip = group(body, s * 0.12 * big, 0.62, 0);
-    tube(hip, gown ? skin : 0x23232b, [0, -0.3, 0], 0.075, 0.6);
-    ball(hip, 0x17171c, [0, -0.59, -0.05], 0.09, [1, 0.6, 1.5]);
+    const small = detail(hip);
+    if (gown) limb(hip, skin, [0, -0.29, 0], 0.07, 0.56);
+    else {
+      ball(small, trousers, [0, -0.02, 0], 0.09 * big);
+      limb(hip, trousers, [0, -0.28, 0], 0.092 * big, 0.54);
+    }
+    ball(hip, 0x17131a, [0, -0.569, -0.045], 0.078, [1.08, 0.66, 1.6]);
+    ball(small, 0x08070a, [0, -0.603, -0.045], 0.084, [1.1, 0.24, 1.62]); // sole
     return hip;
   });
-  if (gown) cone(body, outfit, [0, 0.72, 0], 0.42, 1.0);
-  tube(body, outfit, [0, 0.99, 0], 0.24 * big, 0.62);
-  ball(body, outfit, [0, 1.28, 0], 0.25 * big, [1.05, 0.6, 0.9]);
-  if (kind === 'waiter') {
-    tube(body, 0x1b1b20, [0, 0.93, 0], 0.248, 0.4);
+
+  // The torso, shoulders and all, a little flatter front to back than wide.
+  const shape = [[0.19, 0.67], [0.212, 0.76], [0.188, 0.9], [0.215, 1.06], [0.256, 1.18], [0.266, 1.245], [0.22, 1.315], [0.12, 1.37], [0.001, 1.385]].map(([r, y]) => [r * big, y]);
+  turn(body, outfit, [0, 0, 0], shape, { squash: 0.8, around: 36 });
+  tube(body, skin, [0, 1.41, 0], 0.076, 0.12);
+  // How far forward the chest is at a height.
+  const chest = (y) => -(y > 1.3 ? 0.176 : y > 1.1 ? 0.207 : y > 1 ? 0.182 : 0.158) * big;
+  const small = detail(body);
+
+  if (gown) {
+    turn(body, outfit, [0, 0, 0], [[0.43, 0.2], [0.405, 0.3], [0.33, 0.52], [0.25, 0.8], [0.19, 1.0]], { around: 40 });
+    turn(body, tint(outfit, 1.3), [0, 0.195, 0], [[0.44, 0], [0.418, 0.055]], { soft: false, around: 40 });
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * Math.PI * 2 + 0.3;
+      limb(small, trim, [Math.sin(a) * 0.318, 0.52, Math.cos(a) * 0.318], 0.022, 0.6).rotation.set(-Math.cos(a) * 0.29, 0, Math.sin(a) * 0.29);
+    }
+    turn(body, tint(outfit, 1.3), [0, 0.89, 0], [[0.222, 0], [0.218, 0.06]], { soft: false, squash: 0.86 });
+    ring(body, 0xffd86b, [0, 1.335, -0.04], 0.1).rotation.x = Math.PI / 2 - 0.45;
+    ball(small, 0x49b6ff, [0, 1.245, -0.21], 0.024, [1, 1.3, 0.7]);
+  } else {
+    ball(small, trousers, [0, 0.685, 0], 0.19 * big, [1.05, 0.5, 0.85]);
+    turn(body, 0x2a1c14, [0, 0.715, 0], [[0.208 * big, 0], [0.208 * big, 0.055]], { soft: false, squash: 0.84 });
+    box(body, 0xffd86b, [0, 0.742, -0.178 * big], [0.062, 0.05, 0.014]);
   }
-  box(body, kind === 'guest' && !gown ? 0xffffff : 0xffd86b, [0, 1.15, -0.235 * big], [0.09, 0.22, 0.03]);
+
+  const formal = !control && kind !== 'guard' && !gown;
+  if (formal) {
+    box(body, 0xffffff, [0, 1.19, chest(1.19) - 0.004], [0.1, 0.23, 0.028]).rotation.x = -0.1;
+    for (const s of [-1, 1]) {
+      box(small, 0xffffff, [s * 0.048, 1.325, -0.165], [0.075, 0.048, 0.022]).rotation.set(0.5, -s * 0.35, s * 0.5);
+      box(body, kind === 'waiter' ? 0x1b1b20 : trim, [s * 0.09, 1.17, chest(1.17) - 0.008], [0.058, 0.25, 0.024]).rotation.set(-0.1, s * 0.28, s * 0.28);
+    }
+    if (look % 3 === 1 || kind === 'waiter') {
+      for (const s of [-1, 1]) cone(body, 0x17131a, [s * 0.04, 1.3, -0.19], 0.032, 0.07).rotation.z = s * Math.PI / 2;
+      ball(small, 0x17131a, [0, 1.3, -0.205], 0.018);
+    } else {
+      box(body, 0xc0293c, [0, 1.165, chest(1.165) - 0.02], [0.046, 0.21, 0.016]).rotation.x = -0.1;
+      ball(small, 0x9b1f36, [0, 1.28, -0.208], 0.026, [1.1, 0.9, 0.7]);
+    }
+    for (const y of [0.85, 0.96]) ball(small, 0x17131a, [0, y, chest(y) - 0.002], 0.018, [1, 1, 0.6]);
+    if (kind === 'waiter') {
+      turn(body, 0x1b1b20, [0, 0, 0], [[0.205, 0.74], [0.198, 0.9], [0.224, 1.07]], { soft: false, squash: 0.85 });
+    } else {
+      box(small, 0xf4efe6, [-0.12, 1.16, chest(1.16)], [0.05, 0.022, 0.016]);
+    }
+  } else if (!gown) {
+    for (const y of [0.86, 0.98, 1.1]) ball(small, 0xffd86b, [0, y, chest(y) - 0.004], 0.02, [1, 1, 0.6]);
+    box(small, 0xffd86b, [-0.105 * big, 1.19, chest(1.19)], [0.06, 0.07, 0.016]);
+    for (const s of [-1, 1]) {
+      box(small, trim, [s * 0.11 * big, 1.09, chest(1.09) - 0.006], [0.085, 0.075, 0.02]);
+      box(small, trim, [s * 0.2 * big, 1.33, 0], [0.11, 0.024, 0.09]).rotation.z = -s * 0.32;
+    }
+  }
 
   const head = group(body, 0, 1.64, 0);
-  ball(head, skin, [0, 0, 0], 0.25, [1, 1.08, 1]);
+  turn(head, skin, [0, 0, 0], FACE, { squash: 0.97, around: 36 }).userData.round = 0.22;
+  const face = detail(head);
   const eyes = group(head, 0, 0.045, -0.215);
-  eyes.userData.noInk = true;
+  eyes.userData.noInk = eyes.userData.noShade = true;
   for (const s of [-1, 1]) {
-    ball(eyes, 0xffffff, [s * 0.087, 0, 0], 0.056);
-    ball(eyes, 0x221a28, [s * 0.083, -0.004, -0.043], 0.029);
-    ball(eyes, 0xffffff, [s * 0.083 + 0.011, 0.012, -0.07], 0.0085);
-    ball(head, 0xe8857a, [s * 0.155, -0.055, -0.19], 0.038, [1.25, 0.75, 0.45]);
-    ball(head, skin, [s * 0.245, 0, 0.01], 0.05, [0.6, 1, 0.8]);
+    ball(eyes, 0xffffff, [s * 0.087, 0, 0], 0.054);
+    ball(eyes, IRIS[look % 3], [s * 0.084, -0.003, -0.037], 0.031);
+    ball(eyes, 0x15101c, [s * 0.083, -0.004, -0.058], 0.017);
+    ball(eyes, 0xffffff, [s * 0.083 + 0.012, 0.012, -0.073], 0.0085);
+    ball(face, tint(skin, 0.9), [s * 0.087, 0.104, -0.222], 0.046, [1.15, 0.24, 0.7]); // lid
+    ball(face, 0xe8857a, [s * 0.142, -0.062, -0.174], 0.034, [1.2, 0.75, 0.3]);
+    ball(head, skin, [s * 0.235, 0, 0.01], 0.056, [0.55, 1.1, 0.82]); // ear
+    ball(face, tint(skin, 0.72), [s * 0.259, -0.002, 0.002], 0.027, [0.36, 1, 0.75]);
   }
-  const brows = [-1, 1].map((s) => box(head, 0x2a1a10, [s * 0.09, 0.13, -0.235], [0.11, 0.025, 0.02]));
-  ball(head, skin, [0, -0.015, -0.25], 0.045, [1, 1.2, 1]);
-  const mouth = ball(head, 0x5a1d24, [0, -0.11, -0.225], 0.05, [1.3, 0.25, 0.5]);
+  const brows = [-1, 1].map((s) => ball(head, 0x3a2416, [s * 0.09, 0.14, -0.226], 0.056, [1, 0.24, 0.36]));
+  ball(face, tint(skin, 0.95), [0, -0.03, -0.242], 0.041, [1.05, 1, 1]); // nose
+  for (const s of [-1, 1]) ball(face, tint(skin, 0.88), [s * 0.027, -0.042, -0.233], 0.022);
+  const mouth = ball(head, 0x5a1d24, [0, -0.114, -0.226], 0.05, [1.3, 0.25, 0.5]);
   mouth.userData.keep = true;
   brows.forEach((b) => { b.userData.keep = true; });
+
   const hair = HAIR[look % HAIR.length];
+  const lock = (color, pos, r, squash) => ball(head, color, pos, r, squash);
+  const wisp = (color, pos, r, squash) => ball(face, color, pos, r, squash);
   if (control) {
-    tube(head, 0x565f2c, [0, 0.21, 0], 0.245, 0.13);
-    box(head, 0x3c421e, [0, 0.16, -0.24], [0.3, 0.035, 0.18]);
-    ball(head, 0xffc93c, [0, 0.23, -0.235], 0.045);
-    ball(head, 0x6b4a2a, [0, -0.085, -0.235], 0.085, [2.1, 0.45, 0.6]);
+    turn(head, 0x565f2c, [0, 0.14, 0], [[0.246, 0], [0.242, 0.08], [0.2, 0.135], [0.001, 0.15]], { around: 36 });
+    box(head, 0x3c421e, [0, 0.162, -0.245], [0.3, 0.035, 0.18]);
+    wisp(0xffc93c, [0, 0.23, -0.232], 0.045, [1, 1, 0.5]);
+    for (const s of [-1, 1]) wisp(0x6b4a2a, [s * 0.07, -0.083, -0.25], 0.06, [1.5, 0.55, 0.7]).rotation.z = -s * 0.35;
+    lock(0x6b4a2a, [0, 0.11, 0.07], 0.226, [1.04, 0.72, 0.96]);
     // A paw-print patch and a belt of pouches: official business.
-    ball(body, 0xfdf6e3, [-0.11 * big, 1.14, -0.235 * big], 0.042, [1, 1, 0.3]);
-    for (const [x, y] of [[-0.15, 1.2], [-0.11, 1.215], [-0.07, 1.2]]) ball(body, 0xfdf6e3, [x * big, y, -0.23 * big], 0.017, [1, 1, 0.4]);
-    tube(body, 0x3a2a1a, [0, 0.74, 0], 0.255 * big, 0.09);
+    ball(small, 0xfdf6e3, [-0.11 * big, 1.12, -0.19 * big], 0.042, [1, 1, 0.4]);
+    for (const [x, y] of [[-0.15, 1.18], [-0.11, 1.197], [-0.07, 1.18]]) ball(small, 0xfdf6e3, [x * big, y, -0.198 * big], 0.017, [1, 1, 0.5]);
+    for (const [x, z] of [[-0.17, -0.11], [0.17, -0.11], [0.2, 0.02], [-0.2, 0.02]]) box(small, 0x3a2a1a, [x * big, 0.72, z * big], [0.075, 0.095, 0.06]);
   } else if (kind === 'guard') {
-    tube(head, 0x17213d, [0, 0.21, 0], 0.24, 0.13);
-    box(head, 0x0d1020, [0, 0.16, -0.24], [0.3, 0.035, 0.16]);
-    ball(head, 0x2a1a10, [0, -0.07, -0.24], 0.07, [1.9, 0.5, 0.6]);
+    turn(head, 0x17213d, [0, 0.13, 0], [[0.244, 0], [0.25, 0.1], [0.27, 0.15], [0.001, 0.175]], { soft: false, around: 36 });
+    box(head, 0x0d1020, [0, 0.165, -0.248], [0.3, 0.035, 0.16]);
+    wisp(0xffd86b, [0, 0.22, -0.248], 0.035, [1, 1, 0.45]);
+    for (const s of [-1, 1]) wisp(0x2a1a10, [s * 0.062, -0.078, -0.248], 0.05, [1.55, 0.55, 0.7]).rotation.z = -s * 0.2;
   } else if (boss === 'mansion') {
-    ball(head, 0xd8d3e6, [0, 0.22, 0.04], 0.3, [1, 1, 0.9]);
-    ball(head, 0xd8d3e6, [0, 0.46, 0.05], 0.18);
+    lock(0xd8d3e6, [0, 0.2, 0.05], 0.28, [1.02, 0.95, 0.9]);
+    lock(0xd8d3e6, [0, 0.45, 0.06], 0.17);
+    for (const s of [-1, 1]) {
+      lock(0xd8d3e6, [s * 0.21, 0.02, 0.04], 0.095, [0.75, 1.5, 0.9]);
+      wisp(0xffffff, [s * 0.265, -0.1, 0], 0.028); // earrings
+    }
+    wisp(0xffd86b, [0, 0.36, -0.14], 0.035, [1.4, 1, 0.6]);
     ring(body, 0xfdf6e3, [0, 1.35, -0.02], 0.16).rotation.x = Math.PI / 2 - 0.4;
   } else if (boss === 'museum') {
-    ball(head, 0x8b8b90, [0, 0.1, 0.07], 0.25, [1.05, 0.8, 0.95]);
-    for (const s of [-1, 1]) ring(head, 0x17171c, [s * 0.088, 0.045, -0.285], 0.07, false);
-    box(body, 0xc0293c, [0, 1.3, -0.25], [0.2, 0.08, 0.05]);
+    lock(0x8b8b90, [0, 0.1, 0.07], 0.245, [1.05, 0.82, 0.95]);
+    for (const s of [-1, 1]) {
+      ring(head, 0x17171c, [s * 0.088, 0.045, -0.296], 0.07, false);
+      lock(0x8b8b90, [s * 0.2, 0.08, -0.02], 0.09, [0.8, 1.1, 1]);
+    }
+    for (const s of [-1, 1]) cone(body, 0xc0293c, [s * 0.05, 1.31, -0.2], 0.042, 0.09).rotation.z = s * Math.PI / 2;
+    ball(small, 0x9b1f36, [0, 1.31, -0.215], 0.022);
   } else if (boss === 'cruise') {
-    ball(head, 0xf0f0f0, [0, -0.13, -0.17], 0.15, [1.3, 1.1, 0.7]);
-    tube(head, 0xf4f4f8, [0, 0.24, 0], 0.23, 0.14);
-    tube(head, 0x1b2f5c, [0, 0.17, 0], 0.245, 0.05);
-    box(head, 0x17171c, [0, 0.14, -0.24], [0.28, 0.03, 0.14]);
-    ball(head, 0xffc93c, [0, 0.25, -0.23], 0.04);
+    lock(0xf0f0f0, [0, -0.17, -0.155], 0.115, [1.25, 1.05, 0.75]); // beard
+    for (const [x, y] of [[-0.09, -0.12], [0.09, -0.12], [0, -0.23]]) wisp(0xf0f0f0, [x, y, -0.172], 0.078, [1.1, 1, 0.75]);
+    for (const s of [-1, 1]) wisp(0xf0f0f0, [s * 0.055, -0.082, -0.255], 0.048, [1.4, 0.55, 0.6]);
+    turn(head, 0xf4f4f8, [0, 0.17, 0], [[0.22, 0], [0.25, 0.09], [0.2, 0.13], [0.001, 0.14]], { around: 36 });
+    turn(head, 0x1b2f5c, [0, 0.155, 0], [[0.234, 0], [0.234, 0.052]], { soft: false, around: 36 });
+    box(head, 0x17171c, [0, 0.15, -0.245], [0.28, 0.03, 0.14]);
+    wisp(0xffc93c, [0, 0.245, -0.232], 0.04, [1, 1, 0.5]);
   } else if (boss === 'casino') {
-    ball(head, 0x17171c, [0, 0.14, 0.03], 0.255, [1.02, 0.72, 1]);
-    ball(head, 0x17171c, [0, 0.3, -0.1], 0.13, [1.2, 0.8, 1.2]);
+    lock(0x17171c, [0, 0.14, 0.03], 0.252, [1.03, 0.74, 1]);
+    lock(0x17171c, [0, 0.3, -0.1], 0.13, [1.2, 0.8, 1.2]);
+    for (const s of [-1, 1]) lock(0x17171c, [s * 0.215, 0.02, -0.06], 0.05, [0.5, 1.8, 1]);
     ring(body, 0xffc93c, [0, 1.22, -0.05], 0.2).rotation.x = Math.PI / 2 - 0.7;
-    ball(head, 0x17171c, [0.085, 0.045, -0.27], 0.05, [1.2, 0.8, 0.3]);
+    ball(head, 0x17171c, [0.085, 0.045, -0.292], 0.05, [1.2, 0.8, 0.25]);
   } else if (gown) {
-    ball(head, hair, [0, 0.09, 0.06], 0.27, [1.05, 0.95, 1]);
-    ball(head, hair, [0, 0.27, 0.06], 0.14);
+    lock(hair, [0, 0.085, 0.058], 0.262, [1.06, 0.96, 1]);
+    lock(hair, [0, 0.29, 0.085], 0.13, [1, 0.92, 1]); // bun
+    for (const s of [-1, 1]) {
+      lock(hair, [s * 0.215, -0.04, 0.02], 0.082, [0.7, 1.55, 0.95]);
+      wisp(hair, [s * 0.095, 0.205, -0.17], 0.088, [1.3, 0.55, 0.8]).rotation.z = -s * 0.5;
+    }
+    ring(head, 0xffd86b, [0, 0.26, 0.06], 0.1);
   } else if (look % 4 === 0) {
-    tube(head, 0x17171c, [0, 0.2, 0], 0.27, 0.03);
-    tube(head, 0x17171c, [0, 0.38, 0], 0.18, 0.34);
+    turn(head, 0x17171c, [0, 0.185, 0], [[0.001, 0], [0.27, 0.004], [0.28, 0.022], [0.2, 0.03], [0.001, 0.03]], { soft: false, around: 36 });
+    turn(head, 0x17171c, [0, 0.2, 0], [[0.182, 0], [0.172, 0.18], [0.188, 0.34], [0.001, 0.35]], { soft: false, around: 36 });
+    turn(head, 0x7b2d43, [0, 0.22, 0], [[0.186, 0], [0.182, 0.055]], { soft: false, around: 36 });
+    for (const s of [-1, 1]) lock(hair, [s * 0.2, 0.04, 0.04], 0.09, [0.6, 1.3, 1.2]);
   } else {
-    ball(head, hair, [0, 0.11, 0.045], 0.255, [1.02, 0.75, 0.98]);
+    lock(hair, [0, 0.11, 0.045], 0.248, [1.04, 0.77, 0.99]);
+    for (const [x, z, r] of [[-0.09, -0.135, 0.085], [0.02, -0.158, 0.095], [0.11, -0.125, 0.075]]) wisp(hair, [x, 0.2, z], r, [1.2, 0.62, 0.9]); // quiff
+    for (const s of [-1, 1]) box(head, hair, [s * 0.226, 0.035, -0.055], [0.036, 0.12, 0.07]);
   }
-  if (kind === 'guest' && look % 3 === 0) ring(head, 0xffd86b, [0.085, 0.045, -0.275], 0.06, false);
+  if (kind === 'guest' && !gown && look % 5 === 2) {
+    for (const s of [-1, 1]) wisp(hair, [s * 0.05, -0.08, -0.252], 0.035, [1.6, 0.55, 0.7]).rotation.z = -s * 0.25;
+  }
+  if (kind === 'guest' && look % 3 === 0) ring(head, 0xffd86b, [0.085, 0.045, -0.292], 0.06, false);
 
   const arms = [-1, 1].map((s) => {
-    const sh = group(body, s * 0.29 * big, 1.25, 0);
-    tube(sh, outfit, [0, -0.25, 0], 0.065 * big, 0.5);
-    ball(sh, skin, [0, -0.54, 0], 0.075);
+    const sh = group(body, s * 0.28 * big, 1.24, 0);
+    const lower = gown ? skin : outfit;
+    const joints = detail(sh);
+    ball(joints, outfit, [0, -0.012, 0], 0.068 * big);
+    limb(sh, outfit, [0, -0.135, 0], 0.07 * big, 0.27);
+    ball(joints, lower, [0, -0.262, 0], 0.053 * big);
+    limb(sh, lower, [0, -0.374, -0.015], 0.058 * big, 0.23).rotation.x = 0.13;
+    if (!gown) turn(sh, 0xf4efe6, [0, -0.505, -0.03], [[0.05 * big, 0], [0.056 * big, 0.042]], { soft: false });
+    ball(sh, skin, [0, -0.537, -0.034], 0.06, [0.85, 1.05, 0.78]);
+    const fingers = detail(sh);
+    for (const i of [-1, 0, 1]) ball(fingers, skin, [i * 0.025, -0.598, -0.04], 0.019, [1, 1.7, 1]);
+    ball(sh, skin, [-s * 0.048, -0.546, -0.056], 0.022, [1, 1.55, 1]);
     return sh;
   });
   const broom = group(arms[1], 0, -0.54, 0);
   tube(broom, 0x8a6a3c, [0, 0, -0.45], 0.025, 1.3).rotation.x = Math.PI / 2;
-  box(broom, 0xd9b45b, [0, 0, -1.18], [0.34, 0.12, 0.24]);
+  box(broom, 0x8a6a3c, [0, 0, -1.11], [0.36, 0.1, 0.08]);
+  for (let i = 0; i < 11; i++) limb(broom, i % 2 ? 0xd9b45b : 0xc9a24b, [-0.15 + i * 0.03, 0, -1.25], 0.017, 0.24).rotation.x = Math.PI / 2;
   broom.visible = false;
   if (control) {
     // The long-handled net.
@@ -572,7 +878,7 @@ export function makeNpc(kind, look, venue = 'mansion') {
     tube(net, 0x8a6a3c, [0, 0, -0.55], 0.024, 1.15).rotation.x = Math.PI / 2;
     ring(net, 0xd5dae6, [0, 0, -1.4], 0.29);
     const bag = new THREE.Mesh(
-      new THREE.ConeGeometry(0.29, 0.5, 14, 4, true),
+      new THREE.ConeGeometry(0.29, 0.5, 18, 5, true),
       new THREE.MeshBasicMaterial({ color: 0xf4f0e6, wireframe: true, transparent: true, opacity: 0.75 }),
     );
     bag.position.set(0, -0.24, -1.4);
@@ -582,8 +888,11 @@ export function makeNpc(kind, look, venue = 'mansion') {
   if (kind === 'waiter') {
     const tray = group(arms[0], 0, -0.56, -0.05);
     tray.rotation.x = 1.35;
-    tube(tray, 0xc9ccd6, [0, 0, 0], 0.26, 0.025);
-    for (const [x, z] of [[-0.11, 0], [0.09, 0.08], [0.06, -0.11]]) tube(tray, 0xff6b8a, [x, 0.09, z], 0.045, 0.14);
+    turn(tray, 0xc9ccd6, [0, -0.012, 0], [[0.001, 0], [0.25, 0.002], [0.27, 0.028], [0.255, 0.032], [0.24, 0.016], [0.001, 0.016]], { soft: false, around: 36 });
+    for (const [x, z] of [[-0.11, 0], [0.09, 0.08], [0.06, -0.11]]) {
+      turn(tray, 0xbfe6f2, [x, 0.005, z], [[0.036, 0], [0.008, 0.012], [0.007, 0.06], [0.036, 0.085], [0.047, 0.15]], { soft: false, around: 20 });
+      tube(tray, 0xff6b8a, [x, 0.125, z], 0.044, 0.04);
+    }
   }
 
   let phase = Math.random() * 6;
@@ -606,7 +915,7 @@ export function makeNpc(kind, look, venue = 'mansion') {
     head.rotation.y = state === 0 ? Math.sin(time * 0.5 + seed * 3) * 0.35 : 0;
     head.rotation.z = talking ? Math.sin(time * 7) * 0.06 : 0;
   };
-  return bake(root, { ink: 'bold', rim: true });
+  return bake(root, { ink: 'bold', rim: true, ao: true });
 }
 
 // ------------------------------------------------------------------ items
@@ -615,237 +924,348 @@ export function makeItem(type) {
   const [w, h, d] = ITEMS[type].size;
   const y0 = -h / 2;
   const gold = 0xffc93c;
+  const deep = 0xd99a1f;
+  // A profile standing on the item's base.
+  const stand = (color, points, options) => turn(g, color, [0, y0, 0], points, { soft: false, around: 24, ...options });
+  const circle = (count, each) => {
+    for (let i = 0; i < count; i++) {
+      const a = (i / count) * Math.PI * 2;
+      each(Math.sin(a), Math.cos(a), i, a);
+    }
+  };
+  const bits = detail(g);
   switch (type) {
     case 'shrimp': {
       // A curled shrimp lying on its side.
-      for (let i = 0; i < 6; i++) {
-        const a = 0.3 + i * 0.68;
-        ball(g, i % 2 ? 0xff8a70 : 0xffa48a, [Math.cos(a) * 0.07, -0.01, Math.sin(a) * 0.07], 0.047 - i * 0.004, [1, 0.8, 1]);
+      for (let i = 0; i < 9; i++) {
+        const a = 0.2 + i * 0.47;
+        ball(g, i % 2 ? 0xff8a70 : 0xffa48a, [Math.cos(a) * 0.07, -0.01, Math.sin(a) * 0.07], 0.048 - i * 0.0028, [1, 0.82, 1]);
       }
-      for (const s of [-1, 1]) ball(g, 0xff5b47, [0.045 + s * 0.022, -0.015, -0.085], 0.028, [0.6, 0.35, 1.3]).rotation.y = s * 0.5;
+      for (const s of [-1, 1]) {
+        ball(g, 0xff5b47, [-0.022 + s * 0.018, -0.012, -0.074], 0.028, [0.5, 0.3, 1.3]).rotation.y = -0.9 + s * 0.5;
+        tube(g, 0xe85040, [0.098 + s * 0.012, 0, 0.055], 0.003, 0.11).rotation.set(1.2, 0, s * 0.3);
+      }
+      ball(bits, 0x17131a, [0.088, 0.022, 0.024], 0.01);
       break;
     }
     case 'cupcake':
-      tube(g, 0xb07a4a, [0, y0 + 0.05, 0], 0.075, 0.1);
-      ball(g, 0xff9ecb, [0, 0.02, 0], 0.09, [1, 0.7, 1]);
-      ball(g, 0xd9143a, [0, 0.09, 0], 0.028);
+      stand(0xb07a4a, [[0.001, 0], [0.056, 0], [0.066, 0.02], [0.082, 0.098], [0.001, 0.098]]);
+      circle(16, (s, c) => limb(bits, 0x8f5f36, [s * 0.072, y0 + 0.05, c * 0.072], 0.008, 0.096).rotation.set(c * 0.2, 0, -s * 0.2));
+      ball(g, 0xff9ecb, [0, 0.012, 0], 0.086, [1, 0.44, 1]);
+      ball(g, 0xffb2d6, [0.006, 0.042, 0], 0.064, [1, 0.52, 1]);
+      ball(g, 0xff9ecb, [0, 0.07, 0.004], 0.04, [1, 0.66, 1]);
+      ball(g, 0xd9143a, [0, 0.1, 0], 0.025);
+      tube(g, 0x3f7a2a, [0.012, 0.128, 0], 0.003, 0.04).rotation.z = -0.5;
+      for (let i = 0; i < 10; i++) ball(bits, [0x37a7ff, 0xffd23f, 0x7be04a][i % 3], [Math.sin(i * 2.4) * 0.062, 0.036 + (i % 3) * 0.012, Math.cos(i * 2.4) * 0.062], 0.008);
       break;
     case 'cheese':
-      tube(g, 0xffd23f, [0, 0, 0], w / 2, h);
-      for (const [x, z] of [[0.08, 0.04], [-0.1, -0.06], [0.01, -0.12]]) ball(g, 0xe0a91f, [x, h / 2, z], 0.035, [1, 0.3, 1]);
+      stand(0xffd23f, [[0.001, 0], [w / 2 - 0.012, 0], [w / 2, 0.018], [w / 2, h - 0.018], [w / 2 - 0.012, h], [0.001, h]], { around: 26 });
+      for (const [x, z, r] of [[0.08, 0.04, 0.038], [-0.1, -0.06, 0.046], [0.01, -0.12, 0.028], [-0.05, 0.1, 0.022]]) ball(g, 0xe0a91f, [x, h / 2, z], r, [1, 0.22, 1]);
+      for (const [a, y, r] of [[0.4, 0.02, 0.03], [2.2, -0.03, 0.04], [4.1, 0.01, 0.026], [5.3, -0.04, 0.02]]) ball(g, 0xe0a91f, [Math.sin(a) * w * 0.49, y, Math.cos(a) * w * 0.49], r);
       break;
     case 'turkey':
-      ball(g, 0xe8e4da, [0, y0 + 0.02, 0], 0.3, [1, 0.08, 0.75]);
-      ball(g, 0xb8652b, [0, 0, 0], 0.17, [1.35, 0.9, 1]);
+      stand(0xe8e4da, [[0.001, 0], [0.25, 0.004], [0.31, 0.042], [0.29, 0.048], [0.24, 0.022], [0.001, 0.02]], { squash: 0.74, around: 26 });
+      ball(g, 0xb8652b, [0, 0, 0], 0.168, [1.35, 0.88, 1]);
+      ball(g, 0xc97a3a, [-0.02, 0.06, 0], 0.11, [1.4, 0.62, 1.05]);
       for (const s of [-1, 1]) {
-        ball(g, 0xa5541f, [0.17, -0.01, s * 0.12], 0.08, [1.3, 0.8, 0.8]);
-        tube(g, 0xfaf3e0, [0.3, 0.03, s * 0.13], 0.02, 0.1).rotation.z = -1;
+        ball(g, 0xa5541f, [0.17, -0.008, s * 0.12], 0.082, [1.35, 0.8, 0.8]).rotation.y = -s * 0.25;
+        limb(g, 0xa5541f, [0.25, 0.012, s * 0.128], 0.034, 0.09).rotation.z = -1.25;
+        tube(g, 0xfaf3e0, [0.31, 0.032, s * 0.132], 0.016, 0.065).rotation.z = -1.25;
+        ball(g, 0xfaf3e0, [0.342, 0.044, s * 0.132], 0.023);
+        ball(g, 0x9a4a1a, [-0.13, -0.02, s * 0.13], 0.062, [1.25, 0.72, 0.62]);
       }
+      for (let i = 0; i < 9; i++) ball(bits, i % 3 ? 0x4f8a3a : 0xd9443a, [Math.sin(i * 2.4) * 0.25, y0 + 0.048, Math.cos(i * 2.4) * 0.17], 0.024, [1.2, 0.7, 1.2]);
       break;
-    case 'cake':
-      tube(g, 0xfff0f5, [0, y0 + 0.09, 0], 0.28, 0.18);
-      tube(g, 0xff9ecb, [0, y0 + 0.25, 0], 0.2, 0.14);
-      tube(g, 0xfff0f5, [0, y0 + 0.36, 0], 0.12, 0.1);
-      ball(g, 0xd9143a, [0, y0 + 0.44, 0], 0.045);
+    case 'cake': {
+      const tier = (y, r, tall, color) => turn(g, color, [0, y0 + y, 0], [[0.001, 0], [r, 0], [r, tall - 0.03], [r - 0.012, tall - 0.006], [r - 0.036, tall], [0.001, tall]], { soft: false, around: 26 });
+      tier(0, 0.28, 0.18, 0xfff0f5);
+      tier(0.18, 0.2, 0.14, 0xff9ecb);
+      tier(0.32, 0.12, 0.09, 0xfff0f5);
+      for (const [y, r, n, color] of [[0.172, 0.272, 22, 0xff9ecb], [0.312, 0.192, 16, 0xfff0f5]]) {
+        circle(n, (s, c, i) => ball(bits, color, [s * r, y0 + y - 0.016 - (i % 3) * 0.008, c * r], 0.02, [1, 1.8, 1]));
+      }
+      circle(14, (s, c) => ball(bits, 0xff9ecb, [s * 0.268, y0 + 0.016, c * 0.268], 0.024));
+      circle(6, (s, c) => ball(g, 0xd9143a, [s * 0.078, y0 + 0.424, c * 0.078], 0.021));
+      ball(g, 0xd9143a, [0, y0 + 0.448, 0], 0.045);
       break;
+    }
     case 'punch':
-      tube(g, 0xbfe6f2, [0, -0.04, 0], 0.035, 0.14);
-      tube(g, 0xe63956, [0, 0.055, 0], 0.07, 0.11);
-      tube(g, 0xbfe6f2, [0, y0 + 0.008, 0], 0.06, 0.015);
+      stand(0xbfe6f2, [[0.001, 0], [0.058, 0], [0.056, 0.012], [0.013, 0.02], [0.012, 0.075], [0.05, 0.1], [0.07, 0.15], [0.073, 0.214]]);
+      tube(g, 0xe63956, [0, y0 + 0.158, 0], 0.064, 0.072);
+      ball(g, 0xffa62b, [0.056, y0 + 0.212, 0], 0.032, [0.28, 1, 1]);
+      tube(g, 0xffffff, [-0.025, y0 + 0.212, 0.012], 0.006, 0.13).rotation.z = 0.35;
       break;
     case 'spoon':
-      box(g, 0xd5dae6, [-0.03, 0, 0], [0.18, 0.025, 0.03]);
-      ball(g, 0xd5dae6, [0.09, 0, 0], 0.05, [1.2, 0.4, 0.9]);
+      limb(g, 0xd5dae6, [-0.045, 0, 0], 0.015, 0.17).rotation.z = -Math.PI / 2;
+      ball(g, 0xd5dae6, [-0.135, 0, 0], 0.024, [1.2, 0.5, 1.1]);
+      ball(g, 0xd5dae6, [0.085, 0.004, 0], 0.05, [1.25, 0.36, 0.9]);
+      ball(g, 0xaab2c4, [0.085, 0.015, 0], 0.035, [1.25, 0.2, 0.9]);
       break;
     case 'wallet':
       box(g, 0x6b3b1f, [0, 0, 0], [w, h, d]);
-      box(g, 0x7fd68a, [0.05, h / 2, 0.02], [0.14, 0.015, 0.1]);
+      box(g, 0x57301a, [0, h / 2 + 0.002, 0.045], [w - 0.024, 0.01, 0.07]);
+      box(g, 0x7fd68a, [0.05, h / 2 + 0.004, -0.022], [0.14, 0.012, 0.09]);
+      box(g, 0x5fb86a, [0.03, h / 2 + 0.014, -0.024], [0.14, 0.005, 0.08]).rotation.y = 0.22;
+      ball(g, gold, [-0.062, h / 2 + 0.01, 0.045], 0.014);
       break;
     case 'watch':
-      tube(g, gold, [0, 0, 0], 0.09, h);
-      tube(g, 0xfdfbf0, [0, h / 2 + 0.002, 0], 0.07, 0.005);
-      box(g, 0x222222, [0.02, h / 2 + 0.01, 0], [0.05, 0.004, 0.008]);
-      ring(g, gold, [-0.11, 0, 0], 0.025);
+      stand(gold, [[0.001, 0], [0.076, 0], [0.09, 0.018], [0.09, h - 0.016], [0.076, h], [0.066, h - 0.008], [0.001, h - 0.008]]);
+      tube(g, 0xfdfbf0, [0, h / 2 - 0.006, 0], 0.066, 0.006);
+      circle(12, (s, c) => ball(bits, 0x2a2333, [s * 0.052, h / 2 - 0.002, c * 0.052], 0.004));
+      box(bits, 0x222222, [0.016, h / 2 + 0.002, 0], [0.04, 0.004, 0.008]);
+      box(bits, 0x222222, [0, h / 2 + 0.002, -0.022], [0.007, 0.004, 0.052]);
+      ball(g, gold, [-0.094, 0, 0], 0.016);
+      for (let i = 0; i < 2; i++) ring(g, gold, [-0.116 - i * 0.024, 0, i * 0.008], 0.014, i % 2 === 0);
       break;
     case 'candlestick':
-      tube(g, gold, [0, y0 + 0.02, 0], 0.1, 0.04);
-      tube(g, gold, [0, -0.04, 0], 0.025, 0.34);
-      tube(g, 0xfdf6e3, [0, 0.19, 0], 0.028, 0.1);
-      ball(g, 0xffa62b, [0, 0.27, 0], 0.028, [0.8, 1.4, 0.8]);
+      stand(gold, [[0.001, 0], [0.1, 0], [0.096, 0.028], [0.042, 0.05], [0.022, 0.1], [0.046, 0.15], [0.02, 0.19], [0.018, 0.3], [0.036, 0.33], [0.058, 0.36], [0.05, 0.374], [0.001, 0.37]], { soft: true });
+      turn(g, 0xfdf6e3, [0, y0 + 0.37, 0], [[0.028, 0], [0.027, 0.088], [0.018, 0.1], [0.001, 0.098]], { soft: false });
+      ball(g, 0xfdf6e3, [0.025, y0 + 0.445, 0], 0.012, [0.8, 2, 0.8]); // a drip of wax
+      ball(g, 0xffa62b, [0, y0 + 0.5, 0], 0.024, [0.85, 1.6, 0.85]);
+      ball(g, 0xfff2a8, [0, y0 + 0.49, -0.006], 0.015, [0.8, 1.4, 0.8]);
       break;
     case 'goldduck':
-      ball(g, gold, [0, -0.04, 0.02], 0.13, [1, 0.85, 1.3]);
-      ball(g, gold, [0, 0.09, -0.07], 0.085);
-      cone(g, 0xff7b25, [0, 0.08, -0.17], 0.035, 0.08).rotation.x = -Math.PI / 2;
-      for (const s of [-1, 1]) ball(g, 0x17171c, [s * 0.045, 0.12, -0.135], 0.014);
+    case 'duck': {
+      const body = type === 'duck' ? 0xffd23f : gold;
+      const wing = type === 'duck' ? 0xf2bb26 : deep;
+      const k = type === 'duck' ? 0.84 : 1;
+      ball(g, body, [0, -0.038 * k, 0.02 * k], 0.128 * k, [1, 0.86, 1.28]);
+      ball(g, body, [0, 0.085 * k, -0.07 * k], 0.086 * k);
+      cone(g, body, [0, 0.012 * k, 0.178 * k], 0.06 * k, 0.11 * k).rotation.x = 1.0;
+      for (const s of [-1, 1]) {
+        ball(g, wing, [s * 0.108 * k, -0.03 * k, 0.035 * k], 0.072 * k, [0.34, 0.8, 1.3]);
+        ball(bits, 0x17171c, [s * 0.045 * k, 0.115 * k, -0.14 * k], 0.014 * k);
+        ball(bits, 0xffffff, [s * 0.048 * k, 0.121 * k, -0.151 * k], 0.005 * k);
+      }
+      ball(g, 0xff7b25, [0, 0.07 * k, -0.158 * k], 0.036 * k, [1.1, 0.46, 1.3]);
+      ball(g, 0xd9601a, [0, 0.053 * k, -0.15 * k], 0.028 * k, [1, 0.36, 1.1]);
+      if (type === 'goldduck') stand(0x3a2a1a, [[0.001, 0], [0.11, 0], [0.11, 0.015], [0.09, 0.03], [0.001, 0.03]]);
       break;
+    }
     case 'trophy':
       box(g, 0x3a2a1a, [0, y0 + 0.05, 0], [0.22, 0.1, 0.22]);
-      tube(g, gold, [0, y0 + 0.17, 0], 0.03, 0.15);
-      cone(g, gold, [0, 0.1, 0], 0.15, 0.28).rotation.x = Math.PI;
-      for (const s of [-1, 1]) ring(g, gold, [s * 0.14, 0.13, 0], 0.055, false);
+      box(g, gold, [0, y0 + 0.05, -0.112], [0.12, 0.045, 0.008]);
+      turn(g, gold, [0, y0 + 0.1, 0], [[0.064, 0], [0.026, 0.03], [0.02, 0.085], [0.046, 0.115], [0.11, 0.155], [0.14, 0.245], [0.152, 0.34], [0.14, 0.346], [0.128, 0.33], [0.11, 0.25], [0.001, 0.2]], { soft: false, around: 24 });
+      for (const s of [-1, 1]) ring(g, gold, [s * 0.15, 0.1, 0], 0.056, false);
+      ball(g, 0xf4f4f8, [0, y0 + 0.43, 0], 0.052);
       break;
     case 'necklace':
-      for (let i = 0; i < 16; i++) {
-        const a = (i / 16) * Math.PI * 2;
-        ball(g, 0xfdf6ee, [Math.cos(a) * 0.11, 0, Math.sin(a) * 0.11], 0.025);
-      }
-      ball(g, 0x49b6ff, [0, 0.01, 0.13], 0.04);
+      circle(28, (s, c, i, a) => ball(g, i % 2 ? 0xfdf6ee : 0xf0e6d8, [c * 0.112, Math.sin(a * 2) * 0.006, s * 0.112], 0.018));
+      ring(g, gold, [0, 0.006, 0.138], 0.036);
+      ball(g, 0x49b6ff, [0, 0.012, 0.138], 0.03, [1, 0.82, 1]);
+      ball(g, 0xffffff, [0.01, 0.033, 0.13], 0.006);
       break;
-    case 'diamond': {
-      const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.14), new THREE.MeshPhongMaterial({ color: 0x9ff3ff, emissive: 0x2a8fb5, shininess: 120, flatShading: true }));
-      gem.scale.y = 0.95;
-      outline(gem);
-      g.add(gem);
+    case 'diamond':
+    case 'gem': {
+      // A real cut stone: flat facets on purpose.
+      const r = type === 'diamond' ? 0.13 : 0.112;
+      const cut = new THREE.LatheGeometry([[0.001, -r], [r, 0.012], [r * 0.64, r * 0.52], [0.001, r * 0.54]].map(([x, y]) => new THREE.Vector2(x, y)), 10);
+      const stone = new THREE.Mesh(cut, new THREE.MeshPhongMaterial(type === 'diamond'
+        ? { color: 0x9ff3ff, emissive: 0x2a8fb5, specular: 0xffffff, shininess: 140, flatShading: true }
+        : { color: 0xff3b5c, emissive: 0x6b0f22, specular: 0xffc0c8, shininess: 140, flatShading: true }));
+      stone.castShadow = true;
+      outline(stone);
+      g.add(stone);
       break;
     }
     case 'vase':
-      ball(g, 0x2f7fd6, [0, -0.08, 0], 0.17, [1, 1.15, 1]);
-      tube(g, 0x2f7fd6, [0, 0.13, 0], 0.065, 0.18);
-      ring(g, 0xfdf6e3, [0, -0.08, 0], 0.165).scale.z = 0.3;
-      ring(g, gold, [0, 0.23, 0], 0.075);
+      stand(0x2f7fd6, [[0.001, 0], [0.1, 0], [0.108, 0.02], [0.163, 0.13], [0.17, 0.21], [0.138, 0.32], [0.07, 0.4], [0.06, 0.46], [0.088, 0.524], [0.098, 0.55], [0.08, 0.546], [0.001, 0.47]], { soft: true, around: 24 });
+      turn(g, 0xfdf6e3, [0, y0 + 0.185, 0], [[0.174, 0], [0.173, 0.045]], { soft: false, around: 24 });
+      turn(g, gold, [0, y0 + 0.535, 0], [[0.1, 0], [0.102, 0.014]], { soft: false, around: 24 });
+      circle(7, (s, c) => ball(bits, 0xfdf6e3, [s * 0.152, y0 + 0.29, c * 0.152], 0.022, [1, 1.4, 1]));
       break;
     case 'plate':
-      tube(g, 0xfdfbf4, [0, 0, 0], w / 2, h);
-      ring(g, 0x49b6ff, [0, h / 2, 0], 0.11).scale.z = 0.02;
+      stand(0xfdfbf4, [[0.001, 0], [0.1, 0], [w / 2, 0.034], [w / 2 - 0.008, 0.05], [0.1, 0.018], [0.001, 0.016]], { around: 26 });
+      turn(g, 0x49b6ff, [0, y0 + 0.002, 0], [[w / 2 - 0.04, 0.032], [w / 2 - 0.012, 0.046]], { soft: false, around: 26 });
       break;
     case 'bottle':
-      tube(g, 0x2d8a4e, [0, -0.07, 0], 0.07, 0.26);
-      tube(g, 0x2d8a4e, [0, 0.13, 0], 0.027, 0.14);
-      tube(g, gold, [0, 0.2, 0], 0.033, 0.03);
-      box(g, 0xfdf6e3, [0, -0.06, -0.066], [0.09, 0.11, 0.012]);
+    case 'champagne': {
+      const glass = type === 'bottle' ? 0x2d8a4e : 0x1f5c33;
+      stand(glass, [[0.001, 0], [0.066, 0], [0.072, 0.016], [0.072, 0.23], [0.056, 0.28], [0.028, 0.315], [0.025, 0.38], [0.031, 0.386], [0.029, 0.4], [0.001, 0.4]]);
+      turn(g, 0xfdf6e3, [0, y0 + 0.075, 0], [[0.074, 0], [0.074, 0.11]], { soft: false });
+      turn(g, type === 'bottle' ? 0xc0293c : gold, [0, y0 + 0.11, 0], [[0.0756, 0], [0.0756, 0.036]], { soft: false });
+      if (type === 'bottle') tube(g, gold, [0, y0 + 0.4, 0], 0.03, 0.02);
+      else {
+        turn(g, gold, [0, y0 + 0.33, 0], [[0.03, 0], [0.03, 0.05], [0.036, 0.075], [0.03, 0.095], [0.001, 0.1]], { soft: false });
+      }
       break;
+    }
     case 'chair':
-      box(g, 0x7a4a2a, [0, 0, 0], [0.5, 0.08, 0.5]);
-      box(g, 0xb03a48, [0, 0.05, 0], [0.42, 0.04, 0.42]);
-      box(g, 0x7a4a2a, [0, 0.26, 0.22], [0.5, 0.38, 0.06]);
-      for (const x of [-0.2, 0.2]) for (const z of [-0.2, 0.2]) box(g, 0x5a3418, [x, -0.24, z], [0.06, 0.42, 0.06]);
+      box(g, 0x7a4a2a, [0, 0, 0], [0.5, 0.075, 0.5]);
+      ball(g, 0xb03a48, [0, 0.038, -0.012], 0.205, [1.04, 0.2, 1.02]);
+      for (const x of [-0.215, 0.215]) limb(g, 0x5a3418, [x, 0.23, 0.222], 0.028, 0.44);
+      box(g, 0x7a4a2a, [0, 0.39, 0.222], [0.46, 0.1, 0.045]);
+      box(g, 0x7a4a2a, [0, 0.19, 0.222], [0.44, 0.05, 0.035]);
+      for (const x of [-0.1, 0, 0.1]) tube(g, 0x5a3418, [x, 0.27, 0.222], 0.016, 0.15);
+      for (const x of [-0.2, 0.2]) {
+        for (const z of [-0.2, 0.2]) turn(g, 0x5a3418, [x, y0, z], [[0.018, 0], [0.025, 0.04], [0.018, 0.08], [0.031, 0.3], [0.033, 0.43]], { around: 14 });
+        tube(g, 0x5a3418, [x, -0.27, 0], 0.012, 0.4).rotation.x = Math.PI / 2;
+      }
       break;
     case 'table':
-      tube(g, 0xf4efe6, [0, h / 2 - 0.03, 0], w / 2, 0.06);
-      tube(g, 0x3a2a1a, [0, 0, 0], 0.05, h - 0.08);
-      tube(g, 0x3a2a1a, [0, y0 + 0.02, 0], 0.26, 0.04);
+      turn(g, 0xf4efe6, [0, h / 2 - 0.07, 0], [[0.001, 0], [w / 2 - 0.012, 0], [w / 2, 0.014], [w / 2, 0.056], [w / 2 - 0.014, 0.07], [0.001, 0.07]], { soft: false, around: 28 });
+      turn(g, 0xf4efe6, [0, h / 2 - 0.17, 0], [[w / 2 + 0.008, 0], [w / 2 + 0.002, 0.11]], { soft: false, around: 28 });
+      circle(14, (s, c) => ball(g, 0xe4ddd0, [s * (w / 2), h / 2 - 0.14, c * (w / 2)], 0.028, [0.8, 2.2, 0.8]));
+      stand(0x3a2a1a, [[0.001, 0], [0.26, 0], [0.25, 0.03], [0.075, 0.062], [0.042, 0.14], [0.07, 0.22], [0.038, 0.33], [0.034, 0.7], [0.062, 0.78], [0.1, 0.885], [0.001, 0.89]], { soft: true });
       break;
     case 'trashcan':
-      tube(g, 0x7d8594, [0, -0.04, 0], w / 2 - 0.02, h - 0.1);
-      tube(g, 0x9aa2b1, [0, h / 2 - 0.05, 0], w / 2, 0.08);
-      ball(g, 0x3a3f4a, [0, h / 2, 0], 0.07, [1, 0.5, 1]);
+      stand(0x7d8594, [[0.001, 0], [0.25, 0], [0.262, 0.02], [0.282, 0.72], [0.298, 0.74], [0.001, 0.74]], { around: 24 });
+      circle(18, (s, c) => tube(g, 0x6a7180, [s * 0.268, y0 + 0.37, c * 0.268], 0.012, 0.66).rotation.set(c * 0.028, 0, -s * 0.028));
+      turn(g, 0x9aa2b1, [0, y0 + 0.74, 0], [[0.312, 0], [0.31, 0.022], [0.25, 0.062], [0.11, 0.094], [0.001, 0.1]], { around: 24 });
+      ring(g, 0x3a3f4a, [0, h / 2, 0], 0.05, false);
       break;
     case 'ball':
       ball(g, 0xff5d8f, [0, 0, 0], w / 2);
       ring(g, 0xfdf6e3, [0, 0, 0], w / 2 - 0.02).scale.z = 0.25;
+      for (const y of [-1, 1]) ball(g, 0xffd23f, [0, y * (w / 2 - 0.022), 0], 0.07, [1, 0.3, 1]);
       break;
     case 'painting':
       box(g, 0xd9a93c, [0, 0, 0], [w, h, d * 0.7]);
-      box(g, 0xf4efe6, [0, 0, -0.035], [w - 0.1, h - 0.1, 0.02]);
-      ball(g, 0xe63956, [-0.1, 0.04, -0.045], 0.09, [1, 1, 0.15]);
+      for (const [x, y, bw, bh] of [[0, h / 2 - 0.02, w, 0.04], [0, -h / 2 + 0.02, w, 0.04], [-w / 2 + 0.02, 0, 0.04, h], [w / 2 - 0.02, 0, 0.04, h]]) box(g, 0xe8c25a, [x, y, -0.03], [bw, bh, 0.03]);
+      box(g, 0xf4efe6, [0, 0, -0.035], [w - 0.1, h - 0.1, 0.012]);
+      ball(g, 0xe63956, [-0.1, 0.04, -0.045], 0.09, [1, 1, 0.12]);
       box(g, 0x37a7ff, [0.11, -0.05, -0.048], [0.16, 0.16, 0.008]).rotation.z = 0.5;
+      tube(g, 0x17131a, [0.02, 0.06, -0.047], 0.006, 0.3).rotation.z = 1.1;
+      ball(g, 0xffd23f, [0.13, 0.1, -0.046], 0.04, [1, 1, 0.15]);
       break;
     case 'mask':
       ball(g, gold, [0, 0, 0], 0.17, [0.9, 1.2, 0.45]);
+      ball(g, 0xffd966, [0, -0.02, -0.03], 0.12, [0.9, 1.15, 0.5]);
       box(g, 0x1b4f9c, [0, 0.19, 0], [0.34, 0.07, 0.1]);
-      for (const s of [-1, 1]) ball(g, 0x17171c, [s * 0.06, 0.04, -0.075], 0.028, [1.4, 0.7, 0.6]);
-      box(g, 0xb8652b, [0, -0.09, -0.07], [0.08, 0.02, 0.02]);
+      for (let i = -3; i <= 3; i++) box(g, i % 2 ? gold : 0x1b4f9c, [i * 0.045, 0.245, 0], [0.04, 0.05, 0.08]);
+      for (const s of [-1, 1]) {
+        ball(g, 0x17171c, [s * 0.062, 0.042, -0.088], 0.03, [1.45, 0.62, 0.5]);
+        ball(g, 0x1b4f9c, [s * 0.066, 0.078, -0.082], 0.028, [1.7, 0.36, 0.5]);
+        ball(g, deep, [s * 0.16, -0.02, 0], 0.034);
+      }
+      ball(g, gold, [0, -0.01, -0.09], 0.022, [0.8, 1.9, 1]);
+      ball(g, 0xb8652b, [0, -0.09, -0.082], 0.028, [1.7, 0.55, 0.7]);
       break;
     case 'coin':
-      tube(g, 0xc9973c, [0, 0, 0], w / 2, h);
-      tube(g, 0xe8b95a, [0, h / 2, 0], w / 3, 0.008);
+      stand(0xc9973c, [[0.001, 0], [w / 2 - 0.006, 0], [w / 2, 0.01], [w / 2, h - 0.01], [w / 2 - 0.006, h], [w / 2 - 0.018, h - 0.008], [0.001, h - 0.008]]);
+      ball(g, 0xe8b95a, [0, h / 2 - 0.006, 0], 0.036, [1, 0.22, 1]);
+      circle(8, (s, c) => ball(bits, 0xe8b95a, [s * 0.052, h / 2 - 0.006, c * 0.052], 0.007, [1, 0.6, 1]));
       break;
-    case 'gem': {
-      const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.12), new THREE.MeshPhongMaterial({ color: 0xff3b5c, emissive: 0x6b0f22, shininess: 120, flatShading: true }));
-      outline(gem);
-      g.add(gem);
-      break;
-    }
     case 'scarab':
-      ball(g, 0x1f9c8a, [0, 0, 0.02], 0.09, [1, 0.55, 1.25]);
-      ball(g, gold, [0, 0, -0.1], 0.04);
-      for (const s of [-1, 1]) for (const z of [-0.05, 0.02, 0.09]) box(g, gold, [s * 0.1, -0.03, z], [0.07, 0.015, 0.02]);
+      ball(g, 0x1f9c8a, [0, 0, 0.02], 0.09, [1, 0.56, 1.25]);
+      tube(g, gold, [0, 0.048, 0.035], 0.004, 0.17).rotation.x = Math.PI / 2;
+      ball(g, 0x178575, [0, 0.004, -0.085], 0.048, [1.1, 0.7, 0.9]);
+      ball(g, gold, [0, -0.002, -0.128], 0.026);
+      for (const s of [-1, 1]) {
+        for (const z of [-0.05, 0.02, 0.09]) limb(g, gold, [s * 0.098, -0.032, z], 0.011, 0.075).rotation.z = s * 1.2;
+        ball(g, 0x17131a, [s * 0.016, 0.01, -0.148], 0.007);
+      }
       break;
     case 'idol':
-      box(g, 0xc9973c, [0, y0 + 0.04, 0], [0.24, 0.08, 0.24]);
-      ball(g, gold, [0, -0.04, 0], 0.12, [1.05, 1.1, 0.9]);
-      ball(g, gold, [0, 0.11, 0], 0.095);
+      stand(0xc9973c, [[0.001, 0], [0.135, 0], [0.135, 0.03], [0.115, 0.045], [0.12, 0.08], [0.001, 0.08]], { around: 8 });
+      ball(g, gold, [0, -0.045, 0], 0.118, [1.05, 1.08, 0.9]);
+      ball(bits, 0xffd966, [0, -0.06, -0.06], 0.07, [1, 1.1, 0.7]);
+      ball(g, gold, [0, 0.105, 0], 0.096);
       for (const s of [-1, 1]) {
-        ball(g, gold, [s * 0.09, 0.19, 0], 0.035);
-        ball(g, 0x17c964, [s * 0.038, 0.12, -0.085], 0.022);
+        ball(g, gold, [s * 0.092, 0.182, 0], 0.038);
+        ball(bits, deep, [s * 0.092, 0.182, -0.022], 0.02);
+        ball(bits, 0x17c964, [s * 0.036, 0.122, -0.088], 0.022);
+        ball(bits, 0x0d5c30, [s * 0.036, 0.122, -0.108], 0.009);
+        limb(g, gold, [s * 0.1, -0.05, -0.05], 0.03, 0.11).rotation.set(-0.7, 0, s * 0.4);
+        ball(g, gold, [s * 0.07, -0.13, -0.075], 0.042, [1, 0.7, 1.3]);
       }
-      box(g, 0x8a5a1c, [0, 0.075, -0.088], [0.08, 0.016, 0.012]);
+      ball(bits, deep, [0, 0.092, -0.094], 0.017);
+      box(bits, 0x8a5a1c, [0, 0.064, -0.092], [0.07, 0.012, 0.012]);
+      ball(g, 0xe63956, [0, -0.005, -0.112], 0.022);
       break;
     case 'statuette':
       box(g, 0x6b6f7a, [0, y0 + 0.03, 0], [0.22, 0.06, 0.22]);
-      tube(g, 0xe8e6ee, [0, -0.07, 0], 0.07, 0.3);
-      ball(g, 0xe8e6ee, [0, 0.15, 0], 0.085);
-      for (const s of [-1, 1]) tube(g, 0xe8e6ee, [s * 0.09, -0.01, 0], 0.022, 0.2).rotation.z = s * 0.5;
+      turn(g, 0xe8e6ee, [0, y0 + 0.06, 0], [[0.085, 0], [0.072, 0.09], [0.048, 0.22], [0.072, 0.31], [0.05, 0.35], [0.001, 0.36]], { around: 24 });
+      ball(g, 0xe8e6ee, [0, 0.175, 0], 0.07);
+      ring(g, 0xc9c6d4, [0, 0.205, 0], 0.066);
+      ball(g, 0xe8e6ee, [0, 0.165, -0.068], 0.016);
+      for (const s of [-1, 1]) limb(g, 0xe8e6ee, [s * 0.082, 0.035, 0], 0.022, 0.19).rotation.z = s * 0.45;
       break;
     case 'jar':
-      tube(g, 0xd9c48a, [0, -0.04, 0], 0.11, 0.26);
-      tube(g, 0x2f5d6b, [0, 0.02, 0], 0.114, 0.04);
-      ball(g, 0x3a2a1a, [0, 0.13, 0], 0.085);
-      cone(g, 0x3a2a1a, [0, 0.21, 0], 0.03, 0.06);
+      stand(0xd9c48a, [[0.001, 0], [0.085, 0], [0.1, 0.03], [0.125, 0.16], [0.115, 0.24], [0.08, 0.29], [0.09, 0.3], [0.001, 0.3]], { soft: true });
+      for (const [y, color] of [[0.085, 0x2f5d6b], [0.19, 0xa8552f]]) turn(g, color, [0, y0 + y, 0], [[0.122, 0], [0.126, 0.03]], { soft: false, around: 22 });
+      ball(g, 0x3a2a1a, [0, 0.14, 0], 0.075, [1, 0.9, 1]);
+      for (const s of [-1, 1]) cone(g, 0x3a2a1a, [s * 0.038, 0.205, 0], 0.022, 0.06).rotation.z = -s * 0.25;
+      ball(g, 0x3a2a1a, [0, 0.125, -0.07], 0.022, [1, 0.8, 1.2]);
       break;
     case 'skull':
       ball(g, 0xece2c6, [0, 0.02, 0.1], 0.2, [1.1, 0.85, 1]);
-      box(g, 0xece2c6, [0, -0.02, -0.14], [0.26, 0.17, 0.34]);
-      box(g, 0xd8cda8, [0, -0.14, -0.1], [0.24, 0.06, 0.36]);
-      for (const s of [-1, 1]) ball(g, 0x17171c, [s * 0.15, 0.08, 0.01], 0.06);
-      for (let i = -2; i <= 2; i++) cone(g, 0xffffff, [i * 0.05, -0.1, -0.28], 0.018, 0.06).rotation.x = Math.PI;
+      ball(g, 0xece2c6, [0, 0.005, -0.12], 0.14, [0.92, 0.72, 1.35]);
+      ball(g, 0xd8cda8, [0, -0.13, -0.08], 0.12, [1, 0.32, 1.55]);
+      for (const s of [-1, 1]) {
+        ball(g, 0x17171c, [s * 0.14, 0.07, 0], 0.062);
+        ball(bits, 0xece2c6, [s * 0.11, 0.108, -0.04], 0.052, [1.15, 0.45, 1]); // brow
+        ball(g, 0x17171c, [s * 0.045, 0.06, -0.3], 0.022, [1, 0.8, 1.2]);
+        for (let i = 0; i < 4; i++) cone(g, 0xfffbe8, [s * (0.105 - i * 0.012), -0.075, -0.04 - i * 0.07], 0.018, 0.065).rotation.x = Math.PI;
+      }
+      for (let i = -2; i <= 2; i++) cone(g, 0xfffbe8, [i * 0.038, -0.082, -0.3], 0.016, 0.058).rotation.x = Math.PI;
       break;
     case 'captainhat':
-      tube(g, 0xf4f4f8, [0, 0.03, 0], 0.17, 0.1);
-      tube(g, 0x1b2f5c, [0, -0.04, 0], 0.175, 0.05);
-      box(g, 0x17171c, [0, -0.06, -0.16], [0.24, 0.025, 0.11]);
-      ball(g, gold, [0, 0.02, -0.17], 0.035);
+      turn(g, 0xf4f4f8, [0, -0.02, 0], [[0.16, 0], [0.19, 0.06], [0.165, 0.098], [0.001, 0.108]], { around: 24 });
+      turn(g, 0x1b2f5c, [0, -0.065, 0], [[0.172, 0], [0.172, 0.05]], { soft: false, around: 24 });
+      ball(g, 0x17171c, [0, -0.062, -0.15], 0.11, [1.15, 0.12, 0.75]);
+      turn(g, gold, [0, -0.052, 0], [[0.176, 0], [0.176, 0.014]], { soft: false, around: 24 });
+      ball(g, gold, [0, 0.025, -0.17], 0.036, [1, 1, 0.45]);
+      for (const s of [-1, 1]) ball(g, gold, [s * 0.042, 0.02, -0.168], 0.024, [1.4, 0.45, 0.35]).rotation.z = s * 0.4;
       break;
-    case 'chips':
-      for (let i = 0; i < 5; i++) tube(g, [0xc0293c, 0x1b4f9c, 0x17171c, 0x2f8a3a, 0xc0293c][i], [(i % 2) * 0.008, y0 + 0.015 + i * 0.027, 0], 0.08, 0.024);
+    case 'chips': {
+      const colors = [0xc0293c, 0x1b4f9c, 0x2a2a33, 0x2f8a3a, 0xc0293c];
+      colors.forEach((color, i) => {
+        const x = (i % 2) * 0.008;
+        const y = y0 + 0.014 + i * 0.027;
+        tube(g, color, [x, y, 0], 0.08, 0.024);
+        circle(6, (s, c) => ball(bits, 0xfdf6e3, [x + s * 0.078, y, c * 0.078], 0.01, [1, 1.1, 1]));
+      });
+      ball(g, 0xfdf6e3, [0.008, y0 + 0.136, 0], 0.04, [1, 0.08, 1]);
       break;
+    }
     case 'goldbar':
-      box(g, gold, [0, 0, 0], [w, h, d]);
-      box(g, 0xffd966, [0, h / 2, 0], [w * 0.8, 0.012, d * 0.7]);
+      box(g, deep, [0, y0 + h * 0.3, 0], [w, h * 0.6, d]);
+      box(g, gold, [0, y0 + h * 0.72, 0], [w * 0.88, h * 0.56, d * 0.82]);
+      box(g, 0xffd966, [0, y0 + h, 0], [w * 0.46, 0.008, d * 0.4]);
       break;
     case 'crown':
-      tube(g, gold, [0, -0.04, 0], 0.14, 0.11);
-      for (let i = 0; i < 6; i++) {
-        const a = (i / 6) * Math.PI * 2;
-        cone(g, gold, [Math.cos(a) * 0.125, 0.06, Math.sin(a) * 0.125], 0.035, 0.1);
-        ball(g, 0x37a7ff, [Math.cos(a) * 0.145, -0.04, Math.sin(a) * 0.145], 0.02);
-      }
-      break;
-    case 'champagne':
-      tube(g, 0x1f5c33, [0, -0.07, 0], 0.07, 0.28);
-      tube(g, 0x1f5c33, [0, 0.11, 0], 0.028, 0.14);
-      tube(g, gold, [0, 0.17, 0], 0.034, 0.07);
-      box(g, 0xfdf6e3, [0, -0.07, -0.068], [0.09, 0.1, 0.012]);
+      turn(g, gold, [0, -0.095, 0], [[0.138, 0], [0.152, 0.02], [0.14, 0.04], [0.14, 0.1], [0.148, 0.115]], { soft: false, around: 24 });
+      circle(6, (s, c, i) => {
+        cone(g, gold, [s * 0.132, 0.072, c * 0.132], 0.036, 0.1);
+        ball(g, 0xfff2a8, [s * 0.132, 0.126, c * 0.132], 0.015);
+        ball(g, i % 2 ? 0xe63956 : 0x37a7ff, [s * 0.145, -0.04, c * 0.145], 0.022, [1, 1.3, 1]);
+      });
+      circle(14, (s, c) => ball(bits, 0xfdf6ee, [s * 0.15, -0.078, c * 0.15], 0.012));
+      ball(g, 0x8e2d46, [0, -0.03, 0], 0.12, [1, 0.6, 1]);
       break;
     case 'lobster':
-      ball(g, 0xd93a2b, [0, -0.01, 0.02], 0.09, [1, 0.7, 1.6]);
-      ball(g, 0xd93a2b, [0, -0.02, 0.18], 0.07, [1.1, 0.5, 1]);
+      ball(g, 0xd93a2b, [0, -0.01, -0.02], 0.085, [1.05, 0.72, 1.35]);
+      for (let i = 0; i < 4; i++) ball(g, i % 2 ? 0xc62f22 : 0xd93a2b, [0, -0.014 - i * 0.004, 0.075 + i * 0.042], 0.066 - i * 0.008, [1.15, 0.6, 0.62]);
       for (const s of [-1, 1]) {
-        ball(g, 0xe85040, [s * 0.11, 0, -0.17], 0.065, [1, 0.6, 1.4]);
-        tube(g, 0xd93a2b, [s * 0.08, 0, -0.08], 0.018, 0.12).rotation.set(Math.PI / 2, 0, s * 0.5);
-        ball(g, 0x17171c, [s * 0.035, 0.05, -0.11], 0.018);
-        for (const z of [0, 0.07]) box(g, 0xb82f22, [s * 0.11, -0.04, z], [0.11, 0.014, 0.018]);
+        ball(g, 0xe85040, [s * 0.035, -0.028, 0.245], 0.038, [1, 0.28, 1.1]).rotation.y = s * 0.5;
+        limb(g, 0xd93a2b, [s * 0.085, -0.004, -0.09], 0.02, 0.12).rotation.set(Math.PI / 2, 0, s * 0.55);
+        ball(g, 0xe85040, [s * 0.118, 0, -0.175], 0.06, [0.95, 0.62, 1.35]);
+        cone(g, 0xe85040, [s * 0.092, 0, -0.245], 0.022, 0.085).rotation.x = -Math.PI / 2;
+        cone(g, 0xc62f22, [s * 0.14, 0, -0.245], 0.026, 0.095).rotation.x = -Math.PI / 2;
+        ball(g, 0x17171c, [s * 0.034, 0.05, -0.118], 0.018);
+        tube(g, 0xe85040, [s * 0.07, 0.035, -0.19], 0.004, 0.17).rotation.set(1.45, 0, s * 0.45);
+        for (const z of [-0.02, 0.035, 0.09]) limb(g, 0xb82f22, [s * 0.105, -0.044, z], 0.009, 0.1).rotation.z = s * 1.25;
       }
       break;
     case 'bone':
-      tube(g, 0xece2c6, [0, 0, 0], 0.035, 0.52).rotation.z = Math.PI / 2;
-      for (const x of [-0.27, 0.27]) for (const z of [-0.035, 0.035]) ball(g, 0xece2c6, [x, 0, z], 0.05);
-      break;
-    case 'duck':
-      ball(g, 0xffd23f, [0, -0.04, 0.02], 0.11, [1, 0.8, 1.25]);
-      ball(g, 0xffd23f, [0, 0.07, -0.07], 0.072);
-      cone(g, 0xff7b25, [0, 0.06, -0.14], 0.028, 0.065).rotation.x = -Math.PI / 2;
-      for (const s of [-1, 1]) ball(g, 0x17171c, [s * 0.038, 0.095, -0.125], 0.012);
+      tube(g, 0xece2c6, [0, 0, 0], 0.033, 0.46).rotation.z = Math.PI / 2;
+      for (const x of [-0.262, 0.262]) {
+        for (const z of [-0.036, 0.036]) ball(g, 0xece2c6, [x, 0, z], 0.05);
+        ball(g, 0xece2c6, [x * 0.88, 0, 0], 0.046, [1.4, 1, 1.2]);
+      }
       break;
     case 'sandbag':
-      ball(g, 0xb59a6b, [0, -0.01, 0], 0.13, [1.15, 0.75, 0.9]);
-      tube(g, 0x8a6a3c, [0.11, 0.07, 0], 0.03, 0.06);
+      ball(g, 0xb59a6b, [0, -0.012, 0], 0.13, [1.18, 0.76, 0.92]);
+      ball(g, 0xb59a6b, [0.135, 0.048, 0], 0.048, [1.2, 1, 1]);
+      ring(g, 0x6b4a2a, [0.11, 0.034, 0], 0.044, false).rotation.set(0, Math.PI / 2, 0.6);
+      for (let i = -3; i <= 3; i++) box(g, 0x7a6a48, [i * 0.035, 0.087 - Math.abs(i) * 0.008, 0], [0.008, 0.006, 0.05]);
       break;
     default:
       box(g, 0xff00ff, [0, 0, 0], [w, h, d]);
   }
-  return bake(g);
+  g.traverse((o) => { if (o.isMesh) o.geometry = forHand(o.geometry); });
+  return bake(g, { ao: true });
 }
 
 // ------------------------------------------------------------------ gadgets
@@ -854,28 +1274,37 @@ export function makeGadget(type) {
   if (type === 'banana') {
     for (let i = 0; i < 4; i++) {
       const a = (i / 4) * Math.PI * 2 + 0.4;
-      ball(g, 0xffe135, [Math.cos(a) * 0.1, 0.02, Math.sin(a) * 0.1], 0.08, [1.5, 0.22, 0.6]).rotation.y = -a;
+      ball(g, 0xffe135, [Math.cos(a) * 0.07, 0.035, Math.sin(a) * 0.07], 0.06, [1.3, 0.3, 0.62]).rotation.y = -a;
+      ball(g, 0xfff2a8, [Math.cos(a) * 0.155, 0.018, Math.sin(a) * 0.155], 0.048, [1.5, 0.2, 0.52]).rotation.y = -a;
+      ball(g, 0x8a7a1c, [Math.cos(a) * 0.224, 0.016, Math.sin(a) * 0.224], 0.012);
     }
-    tube(g, 0x8a7a1c, [0, 0.06, 0], 0.025, 0.08);
+    limb(g, 0x8a7a1c, [0, 0.078, 0], 0.024, 0.08).rotation.z = 0.25;
   } else if (type === 'mouse') {
-    ball(g, 0x9a9aa6, [0, 0.08, 0], 0.1, [0.85, 0.8, 1.4]);
+    ball(g, 0x9a9aa6, [0, 0.085, 0.01], 0.1, [0.86, 0.8, 1.35]);
+    ball(g, 0x9a9aa6, [0, 0.082, -0.115], 0.056, [1, 0.92, 1.15]);
+    ball(g, 0xff9ecb, [0, 0.074, -0.182], 0.014);
     for (const s of [-1, 1]) {
-      ball(g, 0xff9ecb, [s * 0.06, 0.16, -0.08], 0.045, [1, 1, 0.3]);
-      ball(g, 0x17171c, [s * 0.035, 0.11, -0.13], 0.015);
+      ball(g, 0x9a9aa6, [s * 0.062, 0.162, -0.078], 0.048, [1, 1, 0.3]);
+      ball(g, 0xff9ecb, [s * 0.062, 0.162, -0.091], 0.032, [1, 1, 0.22]);
+      ball(g, 0x17171c, [s * 0.034, 0.108, -0.145], 0.015);
+      ball(g, 0x55556a, [s * 0.082, 0.028, -0.04], 0.032, [0.5, 1, 1]);
+      ball(g, 0x55556a, [s * 0.085, 0.028, 0.08], 0.032, [0.5, 1, 1]);
+      for (const k of [-1, 1]) tube(g, 0xf4f2ee, [s * 0.06, 0.074 + k * 0.008, -0.155], 0.0018, 0.09).rotation.z = Math.PI / 2 + s * k * 0.2;
     }
-    tube(g, 0xff9ecb, [0, 0.06, 0.24], 0.012, 0.22).rotation.x = Math.PI / 2;
+    for (let i = 0; i < 8; i++) ball(g, 0xff9ecb, [Math.sin(i * 0.8) * 0.02, 0.06 - i * 0.004, 0.15 + i * 0.026], 0.012 - i * 0.0008, [1, 1, 1.8]);
     const key = group(g, 0, 0.19, 0.03);
-    box(key, 0xffc93c, [0, 0, 0], [0.13, 0.06, 0.02]);
+    tube(key, 0xd99a1f, [0, -0.02, 0], 0.01, 0.05);
+    for (const s of [-1, 1]) ring(key, 0xffc93c, [s * 0.038, 0.012, 0], 0.032, false);
     g.userData.key = key;
   } else {
     const puff = new THREE.MeshBasicMaterial({ color: 0x8fbf3f, transparent: true, opacity: 0.22, depthWrite: false });
     for (let i = 0; i < 14; i++) {
       const a = i * 2.4;
       const r = 0.3 + (i % 5) * 0.45;
-      part(g, BALL, 0, [Math.cos(a) * r, 0.5 + (i % 3) * 0.45, Math.sin(a) * r], [0.7, 0.55, 0.7], puff);
+      part(g, PEBBLE, 0, [Math.cos(a) * r, 0.5 + (i % 3) * 0.45, Math.sin(a) * r], [0.7, 0.55, 0.7], puff);
     }
   }
-  return type === 'stink' ? g : bake(g);
+  return type === 'stink' ? g : bake(g, { ao: true });
 }
 
 export { flat };

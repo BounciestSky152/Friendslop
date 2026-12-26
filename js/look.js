@@ -6,9 +6,9 @@ export const FONT = 'Fredoka, ui-rounded, "Trebuchet MS", sans-serif';
 
 // Soft bands instead of hard cel steps. Plenty of texels with no filtering:
 // it is read once per light for every pixel.
-const RAMP = [118, 140, 186, 222, 244, 255];
-const texels = Uint8Array.from({ length: 24 }, (_, i) => {
-  const at = (i / 23) * (RAMP.length - 1);
+const RAMP = [106, 132, 180, 220, 244, 255];
+const texels = Uint8Array.from({ length: 48 }, (_, i) => {
+  const at = (i / 47) * (RAMP.length - 1);
   const lo = Math.floor(at);
   return Math.round(RAMP[lo] + (RAMP[Math.min(lo + 1, RAMP.length - 1)] - RAMP[lo]) * (at - lo));
 });
@@ -33,12 +33,18 @@ export function mat(color, extra) {
 // Everything painted a solid colour shares these two, so a whole character
 // can be a handful of draw calls.
 export const PAINT = toon({ vertexColors: true });
-// Characters get a cool rim of light around their silhouette.
+// Characters get a cool rim of light around their silhouette, and a soft sheen
+// from the key light that rounds them out.
 export const PAINT_RIM = toon({ vertexColors: true });
 PAINT_RIM.onBeforeCompile = (shader) => {
   shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', `
-    float rim = pow(1.0 - saturate(dot(normalize(vViewPosition), normal)), 2.4);
+    vec3 toEye = normalize(vViewPosition);
+    float rim = pow(1.0 - saturate(dot(toEye, normal)), 2.4);
     outgoingLight += rim * (diffuseColor.rgb * 0.55 + vec3(0.05, 0.06, 0.11));
+    #if NUM_DIR_LIGHTS > 0
+      float sheen = pow(saturate(dot(normal, normalize(directionalLights[0].direction + toEye))), 22.0);
+      outgoingLight += sheen * directionalLights[0].color * 0.04;
+    #endif
     #include <opaque_fragment>`);
 };
 PAINT_RIM.customProgramCacheKey = () => 'paint-rim';
@@ -87,9 +93,9 @@ function smoothNormals(geometry) {
   geometry.setAttribute('outlineNormal', new THREE.BufferAttribute(out, 3));
 }
 
-export function outline(mesh, weight = 'thin') {
-  smoothNormals(mesh.geometry);
-  const line = new THREE.Mesh(mesh.geometry, INK[weight]);
+export function outline(mesh, weight = 'thin', geometry = mesh.geometry) {
+  smoothNormals(geometry);
+  const line = new THREE.Mesh(geometry, INK[weight]);
   line.userData.keep = line.userData.outline = true;
   line.raycast = () => {};
   mesh.add(line);
