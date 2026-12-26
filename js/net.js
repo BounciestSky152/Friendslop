@@ -116,7 +116,7 @@ export class HostSession extends Session {
       if (!c) this.clients.set(id, (c = {}));
       c.seen = performance.now();
       c[conn.label === 'fast' ? 'fast' : 'rel'] = conn;
-      if (conn.label !== 'fast') Object.assign(c, { name: conn.metadata?.name, token });
+      if (conn.label !== 'fast') Object.assign(c, { name: conn.metadata?.name, level: conn.metadata?.level, token });
       if (c.rel && c.fast && !c.joined) {
         const inside = [...this.clients.values()].filter((o) => o.joined).length;
         const refusal = this.banned.has(c.token) || this.banned.has(id) ? 'kicked' : inside >= 3 ? 'full' : '';
@@ -126,7 +126,7 @@ export class HostSession extends Session {
           return;
         }
         c.joined = true;
-        this.emit('join', id, c.name);
+        this.emit('join', id, c.name, c.level);
       }
     });
     conn.on('data', (msg) => {
@@ -271,8 +271,8 @@ async function connectTo(hostId, metadata, { code = '', slot = 0, missing }) {
   return new GuestSession(peer, rel, fast, code, slot);
 }
 
-export const joinRoom = (code, name, token) =>
-  connectTo(PREFIX + code, { name, token }, { code, missing: `No party with code ${code}.` });
+export const joinRoom = (code, name, token, level) =>
+  connectTo(PREFIX + code, { name, token, level }, { code, missing: `No party with code ${code}.` });
 
 // ------------------------------------------------------------------ public rooms
 const tidy = (v, max) => String(v ?? '').slice(0, max);
@@ -328,7 +328,7 @@ export async function probePublic(token, { onRoom, settle = 0 } = {}) {
 
 // Walk into public room `slot`, or (slot 0) the busiest one with space. An
 // empty room is opened by whoever gets there first.
-export async function enterPublic({ name, token, slot = 0 }) {
+export async function enterPublic({ name, token, level, slot = 0 }) {
   const skip = new Set();
   for (let attempt = 0; attempt < 4; attempt++) {
     const rooms = await probePublic(token, { settle: slot ? 0 : 1200 });
@@ -336,7 +336,7 @@ export async function enterPublic({ name, token, slot = 0 }) {
     const open = wanted.filter((r) => r.state === 'open').sort((a, b) => b.players - a.players)[0];
     if (open) {
       try {
-        return await connectTo(publicId(open.slot), { name, token }, { slot: open.slot, missing: 'That room just closed.' });
+        return await connectTo(publicId(open.slot), { name, token, level }, { slot: open.slot, missing: 'That room just closed.' });
       } catch {
         skip.add(open.slot);
         continue;

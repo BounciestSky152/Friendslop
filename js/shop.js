@@ -17,7 +17,7 @@ const button = (className, text, onclick) => {
   b.onclick = onclick;
   return b;
 };
-const TABS = [['bench', 'Upgrades'], ['market', 'Market'], ['wardrobe', 'Dress-up'], ['quests', 'Quests']];
+const COUNTERS = { bench: 'The Bench', market: 'Black Market', wardrobe: 'Dress-Up', quests: 'The Quest Raccoon' };
 
 export class Shop {
   constructor(root, actions) {
@@ -72,13 +72,8 @@ export class Shop {
     else {
       const bank = el('div', 'bank');
       bank.append(el('span', '', 'Crew stash'), el('b', '', `$${this.campaign.bank}`));
-      const tabs = el('div', 'tabs');
-      for (const [id, name] of TABS) {
-        const b = button(this.tab === id ? 'on' : '', name, () => { this.tab = id; this.render(); });
-        b.id = `tab-${id}`;
-        tabs.append(b);
-      }
-      card.append(bank, tabs, this[this.tab]());
+      // You only get to browse the counter you walked up to.
+      card.append(el('h2', '', COUNTERS[this.tab]), bank, this[this.tab]());
     }
     card.append(this.footer());
     this.root.replaceChildren(card);
@@ -95,6 +90,9 @@ export class Shop {
     box.append(el('h2', r.met ? 'win' : 'lose', headline));
     box.append(el('p', 'big', `$${r.haul} of $${r.quota}`));
     box.append(el('p', 'banked', `+$${r.banked} to the stash${r.met ? '' : ' (short of quota)'}`));
+    const levels = el('div', 'chips levels');
+    for (const p of r.levels) levels.append(el('span', p.up ? 'up' : '', `${p.name} · Lv ${p.level}${p.up ? ' ⬆' : ''}`));
+    box.append(levels);
     const rows = el('ul', 'sums');
     rows.append(
       el('li', '', `In the coat: $${r.coatLoot}${r.coatLoot < r.stash ? ` (of $${r.stash}, the rest was left behind)` : ''}`),
@@ -140,7 +138,7 @@ export class Shop {
     info.append(el('b', '', name), el('small', '', desc));
     let action;
     if (price === null) {
-      action = el('span', 'owned', soldOut);
+      action = el('span', soldOut === 'NO ROOM' ? 'owned full' : 'owned', soldOut);
     } else {
       action = button('', `$${price}`, () => this.actions.buy(kind, id));
       action.disabled = price > fundsFor(this.campaign, kind, this.me);
@@ -153,7 +151,7 @@ export class Shop {
   bench() {
     const c = this.campaign;
     const box = el('div', 'pane wares');
-    box.append(el('p', 'dim', 'On the bench tonight. Fresh picks after every job.'));
+    box.append(el('p', 'dim', 'On the bench tonight. Fresh picks after every job; upgrades last as long as this lobby.'));
     const level = (id) => {
       const n = c.upgrades[id] || 0;
       return el('span', 'pips', '●'.repeat(n) + '○'.repeat(UPGRADES[id].costs.length - n));
@@ -175,13 +173,14 @@ export class Shop {
 
   market() {
     const box = el('div', 'pane wares');
-    box.append(el('p', 'dim', `One use each, ${POCKETS} to a raccoon. ${isTouch ? 'Tap the item button to use one' : 'Z uses one, X switches'}.`));
+    box.append(el('p', 'dim', `Carry up to ${POCKETS} items at a time, in any mix. One use each. ${isTouch ? 'Tap the item button to use one' : 'Z uses one, X switches'}.`));
+    box.append(el('h3', '', `Your pockets: ${this.me.pockets.length} of ${POCKETS}`));
     const pockets = el('div', 'chips pockets');
     for (let i = 0; i < POCKETS; i++) pockets.append(el('span', this.me.pockets[i] ? '' : 'empty', GADGETS[this.me.pockets[i]]?.name || 'empty pocket'));
     box.append(pockets);
     for (const [id, g] of Object.entries(GADGETS)) {
       const have = this.me.pockets.filter((q) => q === id).length;
-      box.append(this.ware('gadget', id, g.name, g.desc, el('span', 'pips', `×${have}`), 'FULL'));
+      box.append(this.ware('gadget', id, g.name, g.desc, el('span', 'pips', `×${have}`), 'NO ROOM'));
     }
     return box;
   }

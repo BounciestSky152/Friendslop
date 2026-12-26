@@ -151,8 +151,6 @@ button.ghost { background: transparent; box-shadow: none; font-size: 14px; }
 .shop { width: min(620px, 100%); }
 .bank { display: flex; justify-content: space-between; align-items: baseline; font-weight: 800; }
 .bank b { font-size: 30px; color: #2f8a3a; }
-.tabs { display: flex; gap: 6px; }
-.tabs button { flex: 1; font-size: 15px; padding: 8px 4px; }
 button.on { background: var(--gold); }
 button:disabled { opacity: .45; cursor: default; }
 .pane { display: flex; flex-direction: column; gap: 10px; }
@@ -162,6 +160,7 @@ button:disabled { opacity: .45; cursor: default; }
 .ware small { opacity: .75; }
 .ware button { min-width: 82px; font-size: 16px; padding: 6px 10px; }
 .ware .owned { min-width: 82px; text-align: center; font-weight: 900; color: #2f8a3a; }
+.ware .owned.full { color: var(--ink); opacity: .45; }
 .pips { letter-spacing: 2px; font-weight: 900; color: #8a2f6a; }
 h3 { margin: 4px 0 0; text-align: center; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 8px; }
@@ -408,3 +407,5 @@ body.touch #spectate button { font-size: 13px; padding: 6px 14px; }
 .pockets span.empty { background: transparent; border-style: dashed; opacity: .55; }
 .tasklist .name { text-shadow: 0 1px 0 var(--ink); }
 .sums .pound { color: #c0293c; }
+#level { color: var(--gold); font-weight: 900; }
+.levels span.up { background: linear-gradient(180deg, #ffd95c, #ffb51f); }

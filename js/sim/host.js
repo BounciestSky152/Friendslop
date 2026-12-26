@@ -43,7 +43,9 @@ export class HostGame {
     this.open = open; // a public room, full of strangers
     this.io = io; // { send(id, msg), broadcast(msg), save?(campaign), hostId? }
     this.players = new Map();
-    this.campaign = cleanCampaign(campaign);
+    // Every new game starts at night 1, with no upgrades and a fresh bench. The
+    // money, the wardrobe and everyone's pockets and points carry on.
+    this.campaign = { ...cleanCampaign(campaign), night: 1, upgrades: {}, offers: [], taken: [], quests: [] };
     this.mods = modifiers(this.campaign.upgrades);
     this.random = rng(seed ^ 0x5eed);
     this.hostId = io.hostId || null;
@@ -247,7 +249,7 @@ export class HostGame {
   }
 
   // ---------------------------------------------------------------- players
-  addPlayer(id, name) {
+  addPlayer(id, name, level = 1) {
     this.hostId ||= id;
     const used = new Set([...this.players.values()].map((p) => p.color));
     const color = PLAYER_COLORS.find((c) => !used.has(c)) ?? PLAYER_COLORS[0];
@@ -260,6 +262,7 @@ export class HostGame {
     const p = {
       id,
       name: unique,
+      level: clamp(Math.floor(level) || 1, 1, 999), // theirs, brought from home
       color,
       input: { keys: 0, yaw: 0, pitch: 0, mic: 0, aim: null },
       epoch: 0,
@@ -316,7 +319,7 @@ export class HostGame {
   }
 
   broadcastRoster() {
-    this.io.broadcast({ t: 'players', list: [...this.players.values()].map((p) => ({ id: p.id, name: p.name, color: p.color })) });
+    this.io.broadcast({ t: 'players', list: [...this.players.values()].map((p) => ({ id: p.id, name: p.name, color: p.color, level: p.level })) });
   }
 
   rolesOf(id) {
@@ -1231,6 +1234,9 @@ export class HostGame {
     const banked = share - bail;
     this.campaign.bank += banked;
     if (met) this.campaign.night += 1;
+    // A night pulled off is a level for everyone who stayed out of the pound.
+    const up = met ? [...this.players.values()].filter((p) => !p.caught) : [];
+    for (const p of up) p.level = Math.min(999, p.level + 1);
 
     // Quests are for this night only, and there are no points from the pound.
     const quests = [];
@@ -1269,10 +1275,13 @@ export class HostGame {
       tasks: this.tasks.map((t) => ({ text: TASKS[t.id].text, done: t.done })),
       awards, campaign: this.publicCampaign(), quests,
       pounded: pounded.map((p) => p.name), bail,
+      up: up.map((p) => p.id),
+      levels: [...this.players.values()].map((p) => ({ name: p.name, color: p.color, level: p.level, up: up.includes(p) })),
       hidden: this.coat.map((id) => this.players.get(id).name),
       auto: this.open ? PUBLIC_RESULTS_SECONDS : 0,
     };
     this.resultsT = PUBLIC_RESULTS_SECONDS;
+    this.broadcastRoster();
     this.io.broadcast(this.result);
   }
 

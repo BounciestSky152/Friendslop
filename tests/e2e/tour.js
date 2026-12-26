@@ -81,10 +81,11 @@ try {
   await page.goto(`http://localhost:${PORT}`);
   await page.evaluate(() => localStorage.setItem('onguy.campaign', JSON.stringify({ night: 3, bank: 5000, venue: 'mansion' })));
   await page.reload();
-  assert.match(await page.textContent('#campaign'), /Night 3 · \$5000/);
+  assert.equal(await page.textContent('#campaign'), 'Level 1 · $5000 in the crew stash');
   await shot('20-menu');
   await page.click('#solo');
   await venueNow('clubhouse');
+  assert.equal(await page.textContent('#night'), 'Night 1', 'a new game starts at night 1');
   await page.evaluate(() => {
     const { game, voice } = window.onguy;
     voice.setMuted(true);
@@ -102,13 +103,19 @@ try {
     await page.evaluate(() => window.onguy.client.onKey('down', 'KeyE'));
     await page.waitForSelector('#results:not([hidden])');
   };
+  // A counter sells its own goods and nothing else.
+  const sells = async (...kinds) => assert.deepEqual(await page.evaluate(() => [
+    ...new Set([...document.querySelectorAll('#results [id^="buy-"]')].map((b) => b.id.split('-')[1])),
+  ]), kinds);
   await counter(-4.8, -3.8);
+  await sells('upgrade');
   await shot('21b-bench');
   await page.click('#buy-upgrade-spine');
   await page.waitForSelector('#buy-upgrade-spine', { state: 'detached' });
   await page.click('#close');
 
   await counter(4.8, -3.8);
+  await sells('gadget');
   for (const id of ['banana', 'mouse', 'stink']) await page.click(`#buy-gadget-${id}`);
   await page.waitForFunction(() => window.onguy.client.mine.pockets.length === 3);
   await page.waitForSelector('#buy-gadget-banana', { state: 'detached' });
@@ -116,6 +123,7 @@ try {
   await page.click('#close');
 
   await counter(4.6, 1.7);
+  await sells('quest', 'flair');
   await page.click('#buy-quest-snacks');
   await page.click('#buy-flair-shades');
   await page.waitForFunction(() => window.onguy.client.mine.quests.length === 1 && window.onguy.client.mine.worn === 'shades');
@@ -123,6 +131,7 @@ try {
   await page.click('#close');
 
   await counter(-5.0, 1.6);
+  await sells('hat', 'coat');
   await page.click('#buy-hat-crown');
   await page.click('#buy-coat-pink');
   await settle(400);
@@ -179,7 +188,11 @@ try {
     await depart(venue);
     await climb();
   };
+  await page.evaluate(() => { window.onguy.game.stash = 2000; });
   await travel('cruise', '27-results');
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('onguy.level'))), 2);
+  assert.equal(await page.textContent('#level'), 'Lv 2');
+  console.log('a good night raised the level');
   await stand(1.5, 1.2, Math.PI / 4, -0.2);
   await shot('28-cruise-saloon');
   await page.evaluate(() => { window.onguy.game.rock.next = 0.1; });

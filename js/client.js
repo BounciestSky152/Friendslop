@@ -223,11 +223,16 @@ export class Client {
       r = { id, mesh, x: 0, y: 0, z: 0, yaw: 0, moving: 0, mic: 0, fresh: true, flair: '', glide: new Glide([3]) };
       this.raccoons.set(id, r);
       if (id !== this.me) {
-        r.tag = this.hud.pin('tag', this.players.get(id).name, () => (r.mesh.visible ? [r.x, r.y + 0.85, r.z] : null));
+        r.tag = this.hud.pin('tag', this.nameTag(id), () => (r.mesh.visible ? [r.x, r.y + 0.85, r.z] : null));
         r.tag.e.style.color = `#${color.toString(16).padStart(6, '0')}`;
       }
     }
     return r;
+  }
+
+  nameTag(id) {
+    const p = this.players.get(id);
+    return `${p.name} · Lv ${p.level}`;
   }
 
   // New hat, new raccoon.
@@ -253,6 +258,7 @@ export class Client {
   onPlayers(list) {
     this.players = new Map(list.map((p) => [p.id, p]));
     this.voice.allow(list.map((p) => p.id).filter((id) => id !== this.me));
+    for (const [id, r] of this.raccoons) if (r.tag && this.players.has(id)) r.tag.e.textContent = this.nameTag(id);
     this.onRoster?.();
     for (const [id, r] of this.raccoons) {
       if (this.players.has(id)) continue;
@@ -487,6 +493,7 @@ export class Client {
         break;
       case 'toast': this.hud.toast(m.text); break;
       case 'results':
+        if (m.up.includes(this.me)) this.onLevelUp?.();
         this.resultsShown = true;
         this.campaign = m.campaign;
         play(m.met ? 'win' : 'lose', null);
@@ -1198,7 +1205,7 @@ export class Client {
     const room = roomAt(this.level.rooms, spot.x, spot.z)?.name || '';
     const gig = club ? venueById(this.campaign.venue).name : this.level.venue.name;
     this.hud.status({
-      night: s.night, stash: s.stash, eaten: s.eaten, bonus: s.bonus, quota: s.quota, time: s.time,
+      night: s.night, level: this.players.get(this.me)?.level, stash: s.stash, eaten: s.eaten, bonus: s.bonus, quota: s.quota, time: s.time,
       phase: s.ph, susp: s.susp, why: s.why, room, venue: gig, tasks: s.tasks,
       mic, muted: this.voice.muted, noMic: !this.voice.stream,
       bank: this.campaign.bank, me: this.mine, go: s.go,

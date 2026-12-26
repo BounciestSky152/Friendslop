@@ -41,10 +41,11 @@ export class Hud {
     $(id).hidden = !on;
   }
 
-  status({ night, stash, eaten, bonus, quota, time, phase, susp, why, room, venue, tasks, mic, muted, noMic, bank, me, go, crew, size }) {
+  status({ night, level, stash, eaten, bonus, quota, time, phase, susp, why, room, venue, tasks, mic, muted, noMic, bank, me, go, crew, size }) {
     const haul = stash + eaten + bonus;
     const club = phase === 'club';
     this.text('night', `Night ${night}`);
+    this.text('level', level ? `Lv ${level}` : '');
     this.text('haul', club ? `$${bank}` : `$${haul} / $${quota}`);
     $('haul-fill').style.width = `${Math.min(100, (haul / quota) * 100) || 0}%`;
     $('haul-meter').hidden = club;

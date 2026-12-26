@@ -40,13 +40,13 @@ With two or three players the parts are shared out. Alone, you are the whole guy
 ## The clubhouse
 
 Every night starts and ends in the raccoons' own yard. Walk up to a glowing
-ring and press **E**:
+ring and press **E**. Each counter shows only its own goods:
 
 - **The Bench:** three upgrades picked at random, from twenty. One level each
-  per visit.
+  per visit. Upgrades last as long as the lobby does.
 - **Black Market:** banana peels, stink bombs, wind-up mice and spare
-  moustaches. Each is used once, and each raccoon has **three pockets** of their
-  own. The money comes out of the shared stash.
+  moustaches. Each is used once, and a raccoon can carry **three at a time**, in
+  any mix. The money comes out of the shared stash.
 - **Dress-Up:** hats and coat colours for the guy.
 - **The Quest Raccoon:** pay for a job (two at most), do it in the very next
   heist and earn points, which buy finery for your own raccoon.
@@ -73,11 +73,18 @@ cheese), **musical statues** (do not move), **a toast** (raise a drink high),
 **a dance craze** (now you *have* to flail) and **power cuts** (nobody can see a
 thing, go nuts).
 
+## Levels
+
+Every night you pull off, without ending up in the pound, raises your raccoon's
+level by one. It is kept in your own browser, so it follows you into any game,
+and nothing takes it away: not a failed night, a new game or **start over**.
+
 ## Money
 
 The crew keeps what it steals (half, after a bad night), and anyone can spend
-it, which is the problem. Progress, including everyone's pockets and points
-(by raccoon name), is saved in the host's browser.
+it, which is the problem. The stash, the wardrobe and everyone's pockets and
+points (by raccoon name) are saved in the host's browser. Nights and upgrades
+are not: every new game starts at night 1 without them.
 
 ## Controls
 

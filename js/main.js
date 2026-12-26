@@ -34,6 +34,9 @@ const store = {
 };
 
 const NAMES = ['Bandit', 'Trashley', 'Sir Rummage', 'Noodle', 'Waffles', 'Dumpster Dan', 'Pickles', 'Meatball'];
+// Your raccoon's level lives on your own device, so it follows you into any
+// game. It only ever goes up.
+const playerLevel = () => Math.max(1, Math.floor(Number(store.get('level', 1))) || 1);
 // The security camera draws the scene twice, so phones start without it.
 // Phones start a tier down: shadows and glow cost more than they are worth there.
 const saved = store.get('settings', {});
@@ -66,8 +69,9 @@ if (linked && linked <= PUBLIC_SLOTS) {
 // The crew's savings live in the host's browser.
 let campaign = cleanCampaign(store.get('campaign', null));
 const showCampaign = () => {
-  $('campaign').textContent = `Night ${campaign.night} · $${campaign.bank} in the crew stash`;
-  $('reset').hidden = campaign.night === 1 && campaign.bank === 0;
+  $('campaign').textContent = `Level ${playerLevel()} · $${campaign.bank} in the crew stash`;
+  const fresh = !campaign.bank && campaign.hats.length === 1 && campaign.coats.length === 1 && !Object.keys(campaign.crew).length;
+  $('reset').hidden = fresh;
 };
 showCampaign();
 $('reset').onclick = () => {
@@ -175,9 +179,9 @@ async function play(kind, slot = 0) {
     await voice.init();
     tell(kind === 'public' ? 'Looking for a party… (empty rooms take a few seconds to check)' : 'Getting into position…');
     let session;
-    if (kind === 'join') session = await joinRoom(code, name, token);
+    if (kind === 'join') session = await joinRoom(code, name, token, playerLevel());
     else if (kind === 'host') session = await hostRoom();
-    else if (kind === 'public') session = await enterPublic({ name, token, slot });
+    else if (kind === 'public') session = await enterPublic({ name, token, slot, level: playerLevel() });
     else session = soloRoom();
     await fontsReady;
     // Decided before anybody can be called.
@@ -202,6 +206,7 @@ async function start({ session, audio, voice, name }) {
   const input = new Input(canvas);
   const touch = isTouch ? new TouchControls($('touch'), input) : null;
   const client = new Client({ session, audio, voice, hud, input, settings, canvas, touch });
+  client.onLevelUp = () => store.set('level', playerLevel() + 1);
   voice.attach(session.peer); // before any message can ask us to call someone
   session.on('message', (msg) => client.onMessage(msg));
 
@@ -278,10 +283,10 @@ async function runHost(session, name) {
     save: open ? () => {} : (progress) => store.set('campaign', progress),
     hostId: session.id,
   }, { campaign: open ? newCampaign() : campaign, open });
-  session.on('join', (id, who) => game.addPlayer(id, who));
+  session.on('join', (id, who, level) => game.addPlayer(id, who, level));
   session.on('leave', (id) => game.removePlayer(id));
   session.on('client-message', (id, msg) => game.handle(id, msg));
-  game.addPlayer(session.id, name);
+  game.addPlayer(session.id, name, playerLevel());
   if (open) {
     session.describe = () => ({
       name, players: game.players.size, venue: game.level.venue.name, night: game.night, phase: game.phase,
@@ -332,7 +337,7 @@ function wireMenus({ audio, voice, input, hud, session, canvas, client, touch })
     const others = [...client.players.values()].filter((p) => p.id !== session.id);
     $('crew').replaceChildren(...others.map((p) => {
       const row = make('div', 'mate');
-      const who = make('b', '', p.name);
+      const who = make('b', '', `${p.name} · Lv ${p.level}`);
       who.style.color = `#${p.color.toString(16).padStart(6, '0')}`;
       const mute = button(voice.blocked.has(p.id) ? 'Unmute' : 'Mute', () => {
         voice.block(p.id, !voice.blocked.has(p.id));

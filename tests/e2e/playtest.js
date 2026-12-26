@@ -113,6 +113,7 @@ try {
   const guests = [];
   for (const name of ['Trashley', 'Noodle', 'Waffles']) {
     const page = await open(name);
+    if (name === 'Trashley') await page.evaluate(() => localStorage.setItem('onguy.level', '5'));
     await page.fill('#code', code);
     await page.click('#join');
     await inGame(page);
@@ -131,6 +132,8 @@ try {
     );
   }
   console.log('voice mesh connected');
+  assert.deepEqual(await host.evaluate(() => [...window.onguy.game.players.values()].map((p) => p.level)), [1, 5, 1, 1]);
+  console.log('a guest brought their level with them');
 
   // A guest buys a banana for their own pockets, out of the crew's money.
   await host.evaluate(() => {
@@ -285,6 +288,11 @@ try {
     const g = window.onguy.game;
     Object.assign(g, { phase: 'party', busted: false, susp: 0 });
     for (const n of g.npcs) Object.assign(n, { cooldown: 1e9, state: 'idle', path: [] });
+    // Slow frames give the guards time to crate someone before we get here.
+    for (const q of g.players.values()) {
+      if (q.caught) g.uncrate(q);
+      q.hits = 0;
+    }
     const guard = g.npcs.find((n) => n.kind === 'guard');
     const id = [...g.players.keys()][2];
     const p = g.players.get(id);

@@ -51,6 +51,7 @@ const party = (game, x = 0, z = 6) => {
 const clearGuests = (game) => { for (const n of game.npcs) Object.assign(n, { x: -11, z: 15, path: [], t: 1e9, cooldown: 1e9 }); };
 const keys = (game, id, k = 0, mic = 0, aim = null) => game.handle(id, { t: 'in', k, y: 0, p: 0, m: mic, a: aim });
 const pockets = (game, id, list) => { game.profile(game.players.get(id)).pockets = list; };
+const upgrade = (game, owned) => { game.campaign.upgrades = owned; game.mods = modifiers(owned); };
 
 // ---------------------------------------------------------------- layouts
 for (const venue of VENUES) {
@@ -160,6 +161,33 @@ test('upgrades are dearer and everything is worth less', () => {
   for (const u of Object.values(UPGRADES)) assert.ok(u.costs[0] >= 350, u.name);
   assert.equal(ITEMS.diamond.value, 220);
   for (const item of Object.values(ITEMS)) assert.ok(item.value <= 220);
+});
+
+test('a new game starts at night 1 with no upgrades, but keeps the money', () => {
+  const saved = { night: 4, bank: 900, upgrades: { spine: 2, alibi: 1 }, offers: ['paws'], taken: ['spine'], hats: ['fedora', 'crown'], hat: 'crown' };
+  const { game } = makeGame('mansion', { campaign: saved, heist: false });
+  assert.deepEqual(game.campaign.upgrades, {});
+  assert.deepEqual([game.campaign.taken, game.campaign.offers.length], [[], 3]);
+  assert.equal(game.mods.stiffness, 0);
+  assert.deepEqual([game.campaign.bank, game.night, game.campaign.hat], [900, 1, 'crown']);
+  assert.equal(game.level.venue.id, 'clubhouse');
+});
+
+test('upgrades last from night to night inside one lobby', () => {
+  const { game } = makeGame('mansion', { campaign: { bank: 5000 }, heist: false });
+  game.campaign.offers = ['spine', 'paws', 'tape'];
+  game.handle('p0', { t: 'buy', kind: 'upgrade', id: 'spine' });
+  game.startHeist();
+  game.finish('time');
+  game.handle('p0', { t: 'next' });
+  assert.deepEqual(game.campaign.upgrades, { spine: 1 });
+});
+
+test('three items from the store at a time, of any mix, never a fourth', () => {
+  const { game } = makeGame('mansion', { campaign: { bank: 2000 }, heist: false });
+  for (const id of ['banana', 'stink', 'mouse', 'moustache', 'banana']) game.handle('p0', { t: 'buy', kind: 'gadget', id });
+  assert.deepEqual(game.profile(game.players.get('p0')).pockets, ['banana', 'stink', 'mouse']);
+  assert.equal(game.campaign.bank, 2000 - 40 - 60 - 70, 'the refused ones cost nothing');
 });
 
 test('each raccoon has three pockets of their own, paid for from the stash', () => {
@@ -294,7 +322,9 @@ test('an objective that becomes impossible is swapped for another', () => {
 });
 
 test('the quota never asks for more than the house holds', () => {
-  const { game } = makeGame('cruise', { campaign: { night: 60 } });
+  const { game } = makeGame('cruise', { heist: false });
+  game.campaign.night = 60;
+  game.startHeist();
   const worth = [...game.items.values()].reduce((n, it) => n + (it.def.kind === 'prop' ? 0 : it.def.value), 0);
   assert.ok(game.quota <= worth * 0.65, `${game.quota} of ${worth}`);
   assert.equal(makeGame('mansion').game.quota, 150);
@@ -347,6 +377,27 @@ test('end-of-night quests need the quota', () => {
   assert.equal(poor.events('results')[0].quests[0].done, false);
 });
 
+test('a night pulled off is a level for everyone out of the pound, and nothing takes it back', () => {
+  const { game, events } = makeGame('mansion', { names: ['a', 'b'] });
+  const levels = () => [...game.players.values()].map((p) => p.level);
+  assert.deepEqual(levels(), [1, 1]);
+  party(game);
+  game.players.get('p1').caught = true;
+  game.stash = 900;
+  game.finish('time');
+  assert.deepEqual(levels(), [2, 1]);
+  assert.deepEqual(events('results')[0].up, ['p0']);
+
+  game.handle('p0', { t: 'next' });
+  game.startHeist();
+  game.finish('time'); // empty-handed
+  assert.deepEqual(levels(), [2, 1]);
+
+  // A level earned elsewhere comes in with you; nonsense does not.
+  assert.equal(game.addPlayer('p2', 'c', 7).level, 7);
+  assert.equal(game.addPlayer('p3', 'd', -4).level, 1);
+});
+
 // ---------------------------------------------------------------- the pound
 test('hiding in the coat keeps you out of the pound', () => {
   const { game, events } = makeGame('mansion', { names: ['a', 'b', 'c'] });
@@ -383,7 +434,9 @@ test('a swat cannot knock over a guy with raccoons hiding in him', () => {
 });
 
 test('an alibi forgives the first bust, and a hairpin opens the crate', () => {
-  const { game, events } = makeGame('mansion', { names: ['a', 'b'], campaign: { upgrades: { alibi: 1, hairpin: 2 } } });
+  const { game, events } = makeGame('mansion', { names: ['a', 'b'], heist: false });
+  upgrade(game, { alibi: 1, hairpin: 2 });
+  game.startHeist();
   party(game);
   game.suspect(999, 'testing');
   assert.equal(game.phase, 'party');
@@ -391,7 +444,9 @@ test('an alibi forgives the first bust, and a hairpin opens the crate', () => {
   game.suspect(999, 'testing');
   assert.equal(game.phase, 'panic');
 
-  const two = makeGame('mansion', { names: ['a', 'b'], campaign: { upgrades: { hairpin: 2 } } }).game;
+  const two = makeGame('mansion', { names: ['a', 'b'], heist: false }).game;
+  upgrade(two, { hairpin: 2 });
+  two.startHeist();
   two.phase = 'party';
   const p = two.players.get('p0');
   Object.assign(p, { caught: true, crateT: 0 });
