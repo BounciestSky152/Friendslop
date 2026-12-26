@@ -36,11 +36,18 @@ export const CFG = {
 
   round: {
     seconds: 300,
-    panicSeconds: 40,
-    raidSeconds: 3.2, // animal control doing its rounds
+    panicSeconds: 15, // from the bust until animal control walks in
     exitSeconds: 2,
     bail: 25, // out of the stash for each raccoon taken to the pound
     departSeconds: 1.5, // the whole crew in the pipe
+  },
+
+  // The two from animal control, once they arrive.
+  control: {
+    speed: 3.6, // faster than a raccoon's trot, slower than its sprint
+    reach: 1.1,
+    swing: 1.3, // seconds between swipes of the net
+    minHunt: 60, // a late bust still leaves this long on the clock
   },
 
   suspicion: {

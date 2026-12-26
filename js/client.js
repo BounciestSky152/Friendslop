@@ -130,14 +130,9 @@ export class Client {
     this.tilt = 0;
     this.items = new Map();
     for (const [id, type, x, y, z, qx, qy, qz, qw] of msg.items) this.addItem(id, type, [x, y, z], [qx, qy, qz, qw]);
-    this.npcs = msg.npcs.map(([id, kind, name, look]) => {
-      const mesh = makeNpc(kind, look, msg.venue);
-      mesh.visible = false;
-      this.scene.add(mesh);
-      const npc = { id, kind, name, look, mesh, x: 0, z: 0, yaw: 0, glide: new Glide([2]), moving: 0, state: 0, talk: 0, swing: 0 };
-      this.hud.pin('tag npc', name, () => (this.showName(npc) ? [npc.x, 2.25, npc.z] : null));
-      return npc;
-    });
+    this.venueId = msg.venue;
+    this.npcs = [];
+    for (const npc of msg.npcs) this.addNpc(npc);
     this.guyMesh = this.coatMesh = null;
     this.dress();
     this.coatPos = null;
@@ -199,6 +194,16 @@ export class Client {
   showName(npc) {
     const c = this.camera.position;
     return Math.hypot(npc.x - c.x, npc.z - c.z) < 4.5 && segmentHit(this.tall, c.x, 1.7, c.z, npc.x, 1.7, npc.z) >= 1;
+  }
+
+  addNpc([id, kind, name, look]) {
+    const mesh = makeNpc(kind, look, this.venueId);
+    mesh.visible = false;
+    if (!this.outlines) setOutlines(mesh, false);
+    this.scene.add(mesh);
+    const npc = { id, kind, name, look, mesh, x: 0, z: 0, yaw: 0, glide: new Glide([2]), moving: 0, state: 0, talk: 0, swing: 0 };
+    this.hud.pin('tag npc', name, () => (this.showName(npc) ? [npc.x, 2.25, npc.z] : null));
+    this.npcs.push(npc);
   }
 
   addItem(id, type, p, q) {
@@ -461,12 +466,13 @@ export class Client {
       case 'bust':
         play('scratch', null);
         this.shake = 0.4;
-        this.hud.banner('BUSTED!', 'Animal control is coming: hide in the coat, or get it to the alley', 3.5);
+        this.hud.banner('BUSTED!', 'Animal control is on the way: hide in the coat, or get out', 3.5);
         break;
-      case 'raid':
+      case 'control':
+        for (const npc of m.npcs) this.addNpc(npc);
         play('alarm', null);
-        this.shake = 0.6;
-        this.hud.banner('ANIMAL CONTROL', m.taken.length ? `${m.taken.join(' and ')} got taken to the pound` : 'They found nobody. Good hiding.', 3);
+        this.shake = 0.5;
+        this.hud.banner('ANIMAL CONTROL IS HERE', 'Two of them, with nets. Hide in the coat, or run!', 3.5);
         break;
       case 'alibi':
         play('task', null);
@@ -484,7 +490,7 @@ export class Client {
         break;
       case 'caught':
         play('caught', null);
-        this.hud.toast(`${m.name} has been crated! Free them at the crate by the front door.`, 'bad');
+        this.hud.toast(`${m.name} ${m.netted ? 'got netted by animal control' : 'has been crated'}! Free them at the crate by the front door.`, 'bad');
         if (m.id === this.me) this.hud.toast(isTouch ? 'Tap Watch to spectate your friends.' : 'Press E to spectate your friends.');
         break;
       case 'freed':
@@ -1206,7 +1212,7 @@ export class Client {
     const gig = club ? venueById(this.campaign.venue).name : this.level.venue.name;
     this.hud.status({
       night: s.night, level: this.players.get(this.me)?.level, stash: s.stash, eaten: s.eaten, bonus: s.bonus, quota: s.quota, time: s.time,
-      phase: s.ph, susp: s.susp, why: s.why, room, venue: gig, tasks: s.tasks,
+      phase: s.ph, control: !!s.ac, susp: s.susp, why: s.why, room, venue: gig, tasks: s.tasks,
       mic, muted: this.voice.muted, noMic: !this.voice.stream,
       bank: this.campaign.bank, me: this.mine, go: s.go,
       crew: club ? [...this.raccoons.values()].filter((r) => Math.hypot(r.x - CLUB.posts.exit.x, r.z - CLUB.posts.exit.z) < CLUB.posts.exit.radius).length : 0,
@@ -1249,7 +1255,7 @@ export class Client {
     this.hud.spectate(me?.caught && !this.resultsShown && s.ph !== 'results'
       ? { on: !!this.spectating, name: this.spectating ? this.watchName(s) : '', can: this.watchable(s).length > 0 }
       : null);
-    if (s.ph === 'panic' && !inCoat && !me?.caught) warnings.push('HIDE IN THE COAT before animal control gets here');
+    if (s.ph === 'panic' && !inCoat && !me?.caught) warnings.push(s.ac ? 'RUN, or hide in the coat!' : 'HIDE IN THE COAT before animal control gets here');
     if (s.ph === 'alley' && !s.guy && !inCoat && !me?.caught) warnings.push(`Everyone into the coat! (walk up to it, ${isTouch ? 'tap Climb in' : 'press E'})`);
     if (s.st.warn) warnings.push('A BIG ONE IS COMING');
     if (b && inCoat) warnings.push(...this.handHints(s, roles));
@@ -1271,7 +1277,7 @@ export class Client {
 
     // Musical statues only works if the music really stops.
     const hush = s.ev && ((s.ev[0] === 'statues' && s.ev[1] === 'live') || s.ev[0] === 'blackout');
-    this.audio.setMood(hush ? '' : s.ph === 'panic' || s.ph === 'raid' ? 'panic' : s.ph === 'party' ? 'party' : 'alley');
+    this.audio.setMood(hush ? '' : s.ph === 'panic' ? 'panic' : s.ph === 'party' ? 'party' : 'alley');
     if ((s.ph === 'party' || s.ph === 'panic') && s.time < 10 && Math.ceil(s.time) !== this.lastTick) {
       this.lastTick = Math.ceil(s.time);
       this.audio.play('tick');

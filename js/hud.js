@@ -41,7 +41,7 @@ export class Hud {
     $(id).hidden = !on;
   }
 
-  status({ night, level, stash, eaten, bonus, quota, time, phase, susp, why, room, venue, tasks, mic, muted, noMic, bank, me, go, crew, size }) {
+  status({ night, level, stash, eaten, bonus, quota, time, phase, control, susp, why, room, venue, tasks, mic, muted, noMic, bank, me, go, crew, size }) {
     const haul = stash + eaten + bonus;
     const club = phase === 'club';
     this.text('night', `Night ${night}`);
@@ -53,8 +53,8 @@ export class Hud {
     const clock = `${Math.floor(time / 60)}:${String(Math.floor(time % 60)).padStart(2, '0')}`;
     const [departing, auto] = go || [0, 0];
     this.text('clock', club ? (departing > 0 ? 'HERE WE GO!' : auto ? `Heading out in ${auto}s` : `Next: ${venue}`)
-      : phase === 'alley' ? 'Waiting outside' : phase === 'panic' ? `ANIMAL CONTROL ${clock}` : phase === 'raid' ? 'ANIMAL CONTROL IS HERE' : clock);
-    $('clock').classList.toggle('alarm', phase === 'panic' || phase === 'raid' || (phase === 'party' && time < 30));
+      : phase === 'alley' ? 'Waiting outside' : phase === 'panic' ? (control ? `ANIMAL CONTROL · ${clock}` : `ANIMAL CONTROL IN ${clock}`) : clock);
+    $('clock').classList.toggle('alarm', phase === 'panic' || (phase === 'party' && time < 30));
     this.quests(club ? [] : me.quests);
     this.text('go-count', club && crew ? `In the pipe: ${crew}/${size}` : '');
     const waiting = phase === 'alley';

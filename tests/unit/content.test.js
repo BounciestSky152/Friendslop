@@ -399,21 +399,56 @@ test('a night pulled off is a level for everyone out of the pound, and nothing t
 });
 
 // ---------------------------------------------------------------- the pound
-test('hiding in the coat keeps you out of the pound', () => {
-  const { game, events } = makeGame('mansion', { names: ['a', 'b', 'c'] });
-  party(game);
-  game.stash = 500;
-  const [a, b, c] = ['p0', 'p1', 'p2'].map((id) => game.players.get(id));
-  game.leaveCoat(c, false);
-  c.rac = { x: 1, y: 0, z: 3, yaw: 0, moving: 0 };
-  game.suspect(999, 'testing');
-  step(game, 41);
-  assert.equal(game.phase, 'raid');
-  assert.deepEqual([a.caught, b.caught, c.caught], [false, false, true]);
-  step(game, 4);
+const officers = (game) => game.npcs.filter((n) => n.kind === 'control');
+const busted = (names) => {
+  const made = makeGame('mansion', { names });
+  party(made.game);
+  made.game.suspect(999, 'testing');
+  for (const n of made.game.npcs) Object.assign(n, { cooldown: 1e9 }); // leave it to the professionals
+  return made;
+};
+
+test('two officers walk in after a bust, and the night carries on', () => {
+  const { game, events } = busted(['a', 'b']);
+  step(game, 14);
+  assert.equal(officers(game).length, 0);
+  step(game, 2);
+  assert.equal(officers(game).length, 2);
+  assert.equal(events('control')[0].npcs.length, 2);
+  step(game, 45);
+  assert.equal(game.phase, 'panic', 'animal control does not end the round');
+  assert.equal(events('results').length, 0);
+  assert.equal(game.snapshot().n.length, game.npcs.length);
+  assert.equal(game.levelMessage().npcs.length, game.npcs.length);
+});
+
+test('officers chase loose raccoons down and leave the hidden ones alone', () => {
+  const { game, events } = busted(['a', 'b', 'c', 'd']);
+  const [a, b, c, d] = ['p0', 'p1', 'p2', 'p3'].map((id) => game.players.get(id));
+  for (const p of [c, d]) game.leaveCoat(p, false);
+  Object.assign(c.rac, { x: -9, y: 0, z: -6 });
+  Object.assign(d.rac, { x: 9, y: 0, z: -6 });
+  step(game, 40);
+  assert.deepEqual([a.caught, b.caught, c.caught, d.caught], [false, false, true, true]);
+  assert.equal(events('caught').filter((e) => e.netted).length, 2);
+  assert.ok(game.guy, 'they do not knock the guy apart');
+  game.finish('time');
   const result = events('results')[0];
-  assert.deepEqual(result.pounded, ['c']);
-  assert.equal(result.bail, 25);
+  assert.deepEqual(result.pounded, ['c', 'd']);
+  assert.equal(result.bail, Math.min(result.banked + result.bail, 50));
+});
+
+test('thick fur slips the first net', () => {
+  const { game } = makeGame('mansion', { names: ['a', 'b'], heist: false });
+  upgrade(game, { hide: 1 });
+  game.startHeist();
+  const p = game.players.get('p0');
+  const officer = { kind: 'control', x: 0, z: 0 };
+  game.swat(officer, 'p0');
+  assert.equal(p.caught, false);
+  p.stun = 0;
+  game.swat(officer, 'p0');
+  assert.equal(p.caught, true);
 });
 
 test('a swat cannot knock over a guy with raccoons hiding in him', () => {

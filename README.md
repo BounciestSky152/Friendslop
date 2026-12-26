@@ -30,9 +30,11 @@ With two or three players the parts are shared out. Alone, you are the whole guy
   back in (in any order you like), or drag the coat somewhere private first.
 - **Getting swatted twice** puts a raccoon in the crate until a friend opens it.
   Crated raccoons can **spectate** everyone who is still free (E, then A/D).
-- **Animal control** arrives after a bust. Anyone hiding in the coat is safe;
-  raccoons left outside it, or still crated, go to the pound. That costs bail
-  and their quests.
+- **Animal control** walks in 15 seconds after a bust: two officers with nets
+  who chase down loose raccoons, one netting each. Anyone hiding in the coat is
+  safe. The night carries on until you get out, everyone is caught or the clock
+  runs out, and raccoons still crated at the end go to the pound. That costs
+  bail and their quests.
 - **The dance floor** forgives any amount of flailing.
 - **Fill the quota** and walk out of the front door for a harder night.
 - **G** climbs back out of the coat whenever you like.

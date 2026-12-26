@@ -292,7 +292,7 @@ try {
       { e: 'wave', dir: 1 }, { e: 'alarm', ...at }, { e: 'vault', open: true, ...at }, { e: 'breaker', name: 'me', ...at },
       { e: 'gadget', type: 'banana', name: 'me', ...at }, { e: 'gadget', type: 'stink', name: 'me', ...at },
       { e: 'campaign', campaign: client.campaign, by: 'me', label: 'x', bought: true },
-      { e: 'raid', taken: ['me'], hidden: [] }, { e: 'alibi' }, { e: 'quest', text: 'x', points: 2 },
+      { e: 'control', npcs: [] }, { e: 'alibi' }, { e: 'quest', text: 'x', points: 2 },
       { e: 'fall', ...at },
     ];
     for (const m of events) client.onEvent({ t: 'ev', ...m });

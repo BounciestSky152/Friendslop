@@ -477,9 +477,10 @@ export function makeNpc(kind, look, venue = 'mansion') {
   const root = new THREE.Group();
   const skin = SKIN[look % SKIN.length];
   const boss = kind === 'host' ? venue : '';
-  const outfit = kind === 'guard' ? 0x1e2a4a : boss ? HOSTS[venue] : kind === 'waiter' ? 0xf1efe8 : OUTFIT[look % OUTFIT.length];
+  const control = kind === 'control';
+  const outfit = control ? 0x6f7a3a : kind === 'guard' ? 0x1e2a4a : boss ? HOSTS[venue] : kind === 'waiter' ? 0xf1efe8 : OUTFIT[look % OUTFIT.length];
   const gown = boss === 'mansion' || (kind === 'guest' && look % 2 === 1);
-  const big = kind === 'guard' ? 1.2 : 1;
+  const big = kind === 'guard' ? 1.2 : control ? 1.15 : 1;
   const body = group(root);
   const legs = [-1, 1].map((s) => {
     const hip = group(body, s * 0.12 * big, 0.62, 0);
@@ -512,7 +513,16 @@ export function makeNpc(kind, look, venue = 'mansion') {
   mouth.userData.keep = true;
   brows.forEach((b) => { b.userData.keep = true; });
   const hair = HAIR[look % HAIR.length];
-  if (kind === 'guard') {
+  if (control) {
+    tube(head, 0x565f2c, [0, 0.21, 0], 0.245, 0.13);
+    box(head, 0x3c421e, [0, 0.16, -0.24], [0.3, 0.035, 0.18]);
+    ball(head, 0xffc93c, [0, 0.23, -0.235], 0.045);
+    ball(head, 0x6b4a2a, [0, -0.085, -0.235], 0.085, [2.1, 0.45, 0.6]);
+    // A paw-print patch and a belt of pouches: official business.
+    ball(body, 0xfdf6e3, [-0.11 * big, 1.14, -0.235 * big], 0.042, [1, 1, 0.3]);
+    for (const [x, y] of [[-0.15, 1.2], [-0.11, 1.215], [-0.07, 1.2]]) ball(body, 0xfdf6e3, [x * big, y, -0.23 * big], 0.017, [1, 1, 0.4]);
+    tube(body, 0x3a2a1a, [0, 0.74, 0], 0.255 * big, 0.09);
+  } else if (kind === 'guard') {
     tube(head, 0x17213d, [0, 0.21, 0], 0.24, 0.13);
     box(head, 0x0d1020, [0, 0.16, -0.24], [0.3, 0.035, 0.16]);
     ball(head, 0x2a1a10, [0, -0.07, -0.24], 0.07, [1.9, 0.5, 0.6]);
@@ -556,6 +566,19 @@ export function makeNpc(kind, look, venue = 'mansion') {
   tube(broom, 0x8a6a3c, [0, 0, -0.45], 0.025, 1.3).rotation.x = Math.PI / 2;
   box(broom, 0xd9b45b, [0, 0, -1.18], [0.34, 0.12, 0.24]);
   broom.visible = false;
+  if (control) {
+    // The long-handled net.
+    const net = group(arms[1], 0, -0.54, 0);
+    tube(net, 0x8a6a3c, [0, 0, -0.55], 0.024, 1.15).rotation.x = Math.PI / 2;
+    ring(net, 0xd5dae6, [0, 0, -1.4], 0.29);
+    const bag = new THREE.Mesh(
+      new THREE.ConeGeometry(0.29, 0.5, 14, 4, true),
+      new THREE.MeshBasicMaterial({ color: 0xf4f0e6, wireframe: true, transparent: true, opacity: 0.75 }),
+    );
+    bag.position.set(0, -0.24, -1.4);
+    bag.rotation.x = Math.PI;
+    net.add(bag);
+  }
   if (kind === 'waiter') {
     const tray = group(arms[0], 0, -0.56, -0.05);
     tray.rotation.x = 1.35;
@@ -573,8 +596,9 @@ export function makeNpc(kind, look, venue = 'mansion') {
     legs.forEach((leg, i) => { leg.rotation.x = Math.sin(phase + i * Math.PI) * stride * 0.6; });
     arms.forEach((arm, i) => { arm.rotation.x = -Math.sin(phase + i * Math.PI) * stride * 0.35; });
     body.position.y = Math.abs(Math.sin(phase)) * 0.04 * stride + Math.sin(time * 2 + look) * 0.006;
-    broom.visible = state === 3;
+    broom.visible = state === 3 && !control;
     if (state === 3) arms[1].rotation.x = 2.1 - Math.max(0, swing) * 3.2 + Math.sin(time * 9) * 0.25;
+    else if (control) arms[1].rotation.x = 1.25; // net held out, ready
     if (kind === 'waiter') arms[0].rotation.x = 1.35;
     if (shaking) arms[1].rotation.x = 1.45 + Math.sin(time * 5) * 0.08;
     mouth.scale.y = talking ? 0.015 + Math.abs(Math.sin(time * 17)) * 0.035 : angry ? 0.04 : 0.012;

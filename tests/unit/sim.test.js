@@ -267,7 +267,10 @@ test('suspicion at 100 busts the party, and the round ends with results', () => 
   game.phase = 'party';
   game.suspect(500, 'testing');
   assert.equal(game.phase, 'panic');
-  step(game, 45);
+  step(game, 20);
+  assert.equal(game.phase, 'panic', 'the officers have arrived, but nothing has ended');
+  game.time = 1;
+  step(game, 2);
   assert.equal(game.phase, 'results');
   assert.equal(events('results').length, 1);
   game.handle('p0', { t: 'next' });

@@ -24,14 +24,55 @@ export const IDLE_REPLIES = [
   'Taxes, am I right?',
 ];
 
+const person = (random, id, kind, name, [x, z], extra) => ({
+  id, kind, name, x, z, yaw: random() * Math.PI * 2,
+  state: 'idle', t: random() * 4, path: [], goal: null, repath: 0, cooldown: 0,
+  chatCooldown: 8 + random() * 20, shakeCooldown: 0, swat: 0, look: random.int(8), stuck: 0, ...extra,
+});
+
+// Animal control: two of them, coming in off the street.
+export const createOfficers = (random) => [
+  person(random, 'control0', 'control', 'Officer Pike', [-1.8, 10.6], { yaw: 0 }),
+  person(random, 'control1', 'control', 'Officer Dunn', [1.8, 10.6], { yaw: 0 }),
+];
+
+const SNIFFING = ['Smells like raccoon in here.', 'Excuse me, sir. Seen any raccoons?', 'Come out, come out…', 'I know you’re here somewhere.'];
+
+// They only want loose raccoons, and they always know where those are. Anyone
+// in the coat is just part of a tall gentleman.
+function hunt(game, n, dt) {
+  n.repath -= dt;
+  const partner = game.npcs.find((q) => q.kind === 'control' && q !== n);
+  const away = (p) => dist2d(n.x, n.z, p.rac.x, p.rac.z);
+  // Split up: leave your partner's raccoon to them if there is another.
+  const prey = [...game.players.values()]
+    .filter((p) => !p.inCoat && !p.caught)
+    .sort((a, b) => (a.id === partner?.prey) - (b.id === partner?.prey) || away(a) - away(b))[0];
+  n.prey = prey?.id || null;
+  n.state = prey ? 'chase' : 'walk';
+  const at = prey ? prey.rac : game.guy || game.coatPos;
+  if (n.repath <= 0) {
+    goTo(game, n, at.x, at.z);
+    n.repath = prey ? 0.35 : 0.8;
+  }
+  const d = dist2d(n.x, n.z, at.x, at.z);
+  // With nobody to chase they loom over whoever is left, suspiciously.
+  if (d > (prey ? 0.75 : 1.7)) walk(game, n, prey ? CFG.control.speed : 1.6, dt);
+  else face(n, at.x, at.z, dt);
+  if (!prey) {
+    if (game.random() < dt * 0.12) game.say(n, game.random.pick(SNIFFING), 2.5);
+    return;
+  }
+  if (d < CFG.control.reach && n.swat <= 0 && at.y < 1.7) {
+    n.swat = CFG.control.swing;
+    game.swat(n, prey.id);
+  }
+}
+
 export function createCast(venue, count, random) {
   const spots = random.shuffle(venue.hangouts.slice());
   const names = random.shuffle(NAMES.slice());
-  const make = (id, kind, name, [x, z], extra) => ({
-    id, kind, name, x, z, yaw: random() * Math.PI * 2,
-    state: 'idle', t: random() * 4, path: [], goal: null, repath: 0, cooldown: 0,
-    chatCooldown: 8 + random() * 20, shakeCooldown: 0, swat: 0, look: random.int(8), stuck: 0, ...extra,
-  });
+  const make = (...args) => person(random, ...args);
   const { host, guards, waiter } = venue.cast;
   const cast = [make('host', 'host', host.name, host.at, { area: host.area, yaw: Math.PI })];
   guards.forEach((g, i) => cast.push(make(`guard${i}`, 'guard', g.name, g.at, { rounds: g.rounds })));
@@ -306,6 +347,10 @@ export function updateNpcs(game, dt) {
     n.chatCooldown -= dt;
     n.shakeCooldown -= dt;
     if (distracted(game, n, dt)) continue;
+    if (n.kind === 'control') {
+      hunt(game, n, dt);
+      continue;
+    }
 
     if (n.state !== 'chase') {
       const prey = n.cooldown <= 0 && game.phase !== 'alley' ? findPrey(game, n) : null;

@@ -14,7 +14,7 @@ import { rng, clamp, dist2d, round } from '../util.js';
 import {
   createBody, stepBody, leanAmount, torsoPoint, mouth, handWorld, fromLocal, forward, kick, SIDES,
 } from './body.js';
-import { createCast, updateNpcs, npcSees, interrupt, IDLE_REPLIES } from './npc.js';
+import { createCast, createOfficers, updateNpcs, npcSees, interrupt, IDLE_REPLIES } from './npc.js';
 import { createWorld, addItemBody, Pusher, ITEM_GROUPS, HELD_GROUPS } from './physics.js';
 import { useGadget, tickGadgets } from './gadgets.js';
 import { resetEvents, tickEvents, DRINKS } from './events.js';
@@ -121,7 +121,7 @@ export class HostGame {
 
     this.time = CFG.round.seconds + this.mods.seconds;
     this.panicT = 0;
-    this.raidT = 0;
+    this.control = false; // has animal control walked in?
     this.busted = false;
     this.alibis = this.mods.alibi;
     this.susp = 0;
@@ -740,6 +740,7 @@ export class HostGame {
     this.busted = true;
     this.phase = 'panic';
     this.panicT = CFG.round.panicSeconds + this.mods.panic;
+    this.time = Math.max(this.time, CFG.control.minHunt);
     this.talker = null;
     this.prompt = null;
     this.io.broadcast({ t: 'ev', e: 'bust' });
@@ -762,7 +763,8 @@ export class HostGame {
     const p = this.players.get(prey);
     if (!p || p.inCoat || p.caught || p.stun > 0) return;
     this.dropMouth(p);
-    p.hits++;
+    // A net does the work of two swats in one go.
+    p.hits += npc.kind === 'control' ? CFG.raccoon.hitsToCatch : 1;
     p.stun = 1.2;
     p.seenT = 7;
     if (p.hits >= CFG.raccoon.hitsToCatch + this.mods.hits) {
@@ -771,7 +773,7 @@ export class HostGame {
       p.stats.caught++;
       p.pusher.park();
       this.place(p, CRATE.x, 0.1, CRATE.z);
-      this.io.broadcast({ t: 'ev', e: 'caught', id: p.id, name: p.name });
+      this.io.broadcast({ t: 'ev', e: 'caught', id: p.id, name: p.name, netted: npc.kind === 'control' });
       if ([...this.players.values()].every((q) => q.caught)) this.finish('caught');
     } else {
       const d = dist2d(npc.x, npc.z, p.rac.x, p.rac.z) || 1;
@@ -1162,23 +1164,16 @@ export class HostGame {
     if (this.departT > CFG.round.departSeconds || (this.open && this.clubT <= 0)) this.startHeist();
   }
 
-  // Animal control arrives. Anyone not hiding in the coat goes to the pound.
-  raid() {
-    this.phase = 'raid';
+  // Animal control turns up in person: two officers with nets.
+  dispatchControl() {
+    this.control = true;
     this.panicT = 0;
-    this.raidT = CFG.round.raidSeconds;
-    const taken = [];
-    for (const p of this.players.values()) {
-      if (p.inCoat || p.caught || p.rac.z > 8.2) continue; // the alley got away
-      this.dropMouth(p);
-      p.caught = true;
-      p.stats.caught++;
-      p.pusher.park();
-      this.place(p, CRATE.x, 0.1, CRATE.z);
-      taken.push(p.name);
+    const officers = createOfficers(this.random);
+    for (const n of officers) {
+      this.npcs.push(n);
+      this.npcPushers.push(new Pusher(this.R, this.world, this.R.ColliderDesc.capsule(0.5, 0.27)));
     }
-    const hidden = this.coat.map((id) => this.players.get(id).name);
-    this.io.broadcast({ t: 'ev', e: 'raid', taken, hidden });
+    this.io.broadcast({ t: 'ev', e: 'control', npcs: officers.map((n) => [n.id, n.kind, n.name, n.look]) });
   }
 
   tickRound(dt) {
@@ -1186,10 +1181,6 @@ export class HostGame {
     if (!everyone.length) return;
     if (this.phase === 'club') {
       this.tickClub(dt, everyone);
-      return;
-    }
-    if (this.phase === 'raid') {
-      if ((this.raidT -= dt) <= 0) this.finish('panic');
       return;
     }
     const free = everyone.filter((p) => !p.caught);
@@ -1205,8 +1196,10 @@ export class HostGame {
       this.time -= dt;
       if (this.time <= 0) { this.time = 0; this.finish('time'); return; }
     } else if (this.phase === 'panic') {
-      this.panicT -= dt;
-      if (this.panicT <= 0) { this.raid(); return; }
+      // The night goes on: get out, hide, or get netted.
+      this.time -= dt;
+      if (this.time <= 0) { this.time = 0; this.finish('time'); return; }
+      if (!this.control && (this.panicT -= dt) <= 0) this.dispatchControl();
     }
     // Leaving only counts once the coat has actually been to the party.
     this.coatWent ||= (this.guy ? this.guy.z : this.coatPos.z) < 7.6;
@@ -1317,7 +1310,8 @@ export class HostGame {
       lv: this.seed,
       s: this.tick_,
       ph: this.phase,
-      time: r(this.phase === 'panic' ? this.panicT : this.phase === 'raid' ? 0 : this.time),
+      time: r(this.phase === 'panic' && !this.control ? this.panicT : this.time),
+      ac: this.control ? 1 : 0,
       go: this.phase === 'club' ? [r(this.departT), Math.ceil(this.clubT)] : 0,
       susp: r(this.susp),
       why: this.whyT > 0 ? this.why : '',

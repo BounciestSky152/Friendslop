@@ -319,14 +319,24 @@ try {
   });
   await sleep(2500);
   await shot(all[3], '12-panic');
-  await host.evaluate(() => { window.onguy.game.panicT = 0.5; });
+  // Animal control walks in: two officers, who go after the one still loose.
+  await host.evaluate(() => { window.onguy.game.panicT = 0.3; });
+  for (const p of all) {
+    await p.waitForFunction(() => window.onguy.client.npcs.filter((n) => n.kind === 'control').length === 2, null, { timeout: 60000 });
+  }
+  await frames(all[2], 8);
+  await shot(all[2], '12b-animal-control');
+  await host.waitForFunction(() => [...window.onguy.game.players.values()].find((p) => p.name === 'Waffles').caught, null, { timeout: 90000 });
+  assert.equal(await host.evaluate(() => window.onguy.game.phase), 'panic', 'the round carries on');
+  console.log('animal control walked in and netted the one who did not hide');
+  await host.evaluate(() => { window.onguy.game.time = 0.3; });
   for (const p of all) await p.waitForSelector('#results:not([hidden])', { timeout: 30000 });
   const result = await host.evaluate(() => window.onguy.game.result);
   assert.ok(result.pounded.includes('Noodle') && result.pounded.includes('Waffles'), `pounded ${result.pounded}`);
   assert.ok(!result.pounded.includes('Bandit') && !result.pounded.includes('Trashley'), 'hiding works');
   await shot(host, '13-results');
   await shot(guests[0], '14-results-guest');
-  console.log('animal control took the ones who did not hide:', result.pounded.join(', '));
+  console.log('to the pound at the end of the night:', result.pounded.join(', '));
 
   // Back home, where a guest spends the crew's money and everybody sees it.
   await host.click('#next');
