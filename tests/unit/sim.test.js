@@ -279,6 +279,19 @@ test('suspicion at 100 busts the party, and the round ends with results', () => 
   assert.equal(game.night, 1);
 });
 
+test('the coat can walk out past the officers', () => {
+  const { game } = makeGame(['a']);
+  climbAll(game);
+  Object.assign(game.guy, { x: 0, z: 4, heading: Math.PI }); // in the foyer, facing the door
+  Object.assign(game, { phase: 'party', npcs: [] });
+  game.suspect(500, 'testing');
+  step(game, 17);
+  assert.equal(game.npcs.filter((n) => n.kind === 'control' && n.z < 9).length, 2, 'both are between him and the door');
+  game.handle('p0', { t: 'in', k: K.FWD, y: Math.PI, p: 0, m: 0, a: null });
+  step(game, 6);
+  assert.equal(game.phase, 'results', `stuck at z=${game.guy?.z}`);
+});
+
 test('a full house simulates for two minutes without trouble', () => {
   const { game } = makeGame(['a', 'b', 'c', 'd']);
   climbAll(game);

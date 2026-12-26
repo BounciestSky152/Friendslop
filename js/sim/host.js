@@ -937,7 +937,10 @@ export class HostGame {
       const d = Math.hypot(dx, dz);
       if (d > 0.68 || d < 1e-4) continue;
       const closing = -((b.vx * dx + b.vz * dz) / d);
-      if (closing > 0.25) {
+      // Animal control sees only a man and makes way for him: two of them
+      // side by side must not wall the coat in.
+      const officer = n.kind === 'control';
+      if (closing > 0.25 && !officer) {
         const out = collideCircle(this.level.solids, n.x + (dx / d) * 0.68, n.z + (dz / d) * 0.68, 0.36, 0, 2.2);
         b.x = out.x;
         b.z = out.z;
@@ -947,7 +950,7 @@ export class HostGame {
         n.x = aside.x;
         n.z = aside.z;
       }
-      if (closing > 0.8 && !(n.bumpT > this.tick_)) {
+      if (closing > 0.8 && !officer && !(n.bumpT > this.tick_)) {
         n.bumpT = this.tick_ + 90;
         const hit = closing * 0.6 * this.mods.bump;
         kick(b, (dx / d) * hit, (dz / d) * hit);
