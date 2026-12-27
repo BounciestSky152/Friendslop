@@ -8,7 +8,7 @@ export default {
   den: true, // no house, no guests, no alley
   rooms: [{ name: 'Clubhouse', minX: -7, maxX: 7, minZ: -6, maxZ: 6, floor: 0x8a6a48, style: 'planks', outdoor: true }],
   theme: {
-    sky: 0x141433, wall: 0x6a5a7a, wainscot: 0x4a3a2a, trim: 0xffc62e, ceiling: 0x3a2a4a,
+    sky: 0x141433, wall: 0x6a5a7a, wainscot: 0x4a3a2a, trim: 0xffc62e, ceiling: 0x3a2a4a, exposure: 1.45,
     lamps: [[-4.6, 2.6, -3.6, 0xffd9a0, 8], [4.6, 2.6, -3.6, 0xff9ecb, 8], [-5, 2.4, 2, 0x9fd8ff, 6], [5, 2.4, 2, 0xc8a0ff, 7], [0, 2.8, 4.4, 0x8dff9a, 6], [0, 2.9, -1, 0xffe2b0, 9]],
     chandeliers: [],
   },

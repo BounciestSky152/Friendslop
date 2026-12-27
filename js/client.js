@@ -14,6 +14,7 @@ import { clamp, damp, lerp, lookDir, Glide } from './util.js';
 import { buildScene, updateStations, followShadows } from './scene.js';
 import { buildClubhouse } from './clubhouse-scene.js';
 import { Bloom } from './post.js';
+import { Ultra } from './ultra/index.js';
 import { makeGuy, makeRaccoon, makeCoatPile, makeNpc, makeItem, makeGadget, poseGuy } from './models.js';
 import {
   createBody, torsoPoint, shoulder, mouth, eyes, forward, rightOf, toLocal, leanAmount,
@@ -22,7 +23,7 @@ import { shakeSpot } from './sim/npc.js';
 import { K, EVENTS } from './sim/protocol.js';
 import { dialogFor, replyText } from './sim/dialog.js';
 import { Raccoon } from './raccoon.js';
-import { isTouch } from './device.js';
+import { isTouch, strongGraphics } from './device.js';
 import { ROLE_INFO } from './hud.js';
 
 const PART_NAME = { legs: 'legs', left: 'left arm', right: 'right arm', head: 'head' };
@@ -46,6 +47,7 @@ export class Client {
     this.renderer.shadowMap.enabled = true; // the key light decides whether to cast
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.bloom = Bloom.supported(this.renderer) ? new Bloom(this.renderer) : null;
+    this.ultra = Ultra.supported(this.renderer) ? new Ultra(this.renderer, { textureSize: strongGraphics() ? 1024 : 512 }) : null;
     this.quality = settings.graphics;
     this.camera = new THREE.PerspectiveCamera(75, 1, 0.04, 90);
     this.spyCamera = new THREE.PerspectiveCamera(58, 1.6, 0.1, 60);
@@ -105,6 +107,7 @@ export class Client {
     this.input.enabled = true;
     this.resultsShown = false;
     if (this.scene) {
+      this.ultra?.leave();
       this.scene.traverse((o) => { o.material?.map?.dispose?.(); });
       this.key?.shadow.dispose();
     }
@@ -115,6 +118,7 @@ export class Client {
     this.vaultDoor = this.level.solids.find((s) => s.kind === 'vaultdoor');
     const den = !!this.level.venue.den;
     const built = den ? buildClubhouse(this.level, msg.campaign) : buildScene(this.level);
+    this.view = built;
     this.key = built.key;
     this.spectating = '';
     this.focus = null;
@@ -149,17 +153,27 @@ export class Client {
     this.setQuality(this.settings.graphics);
   }
 
-  // best: outlines, shadows and glow. fancy: outlines. fast: neither.
+  // ultra: realistic materials and lighting. best: cartoon outlines, shadows
+  // and glow. fancy: outlines. fast: neither.
   setQuality(quality) {
+    if (quality === 'ultra' && !this.ultra) quality = 'best';
     this.quality = quality;
+    this.slow = -3; // give a new look a few seconds to settle
+    const sharpness = quality === 'ultra' ? Math.min(this.sharpness, 1.25) : this.sharpness;
+    if (this.renderer.getPixelRatio() !== sharpness) {
+      this.renderer.setPixelRatio(sharpness);
+      this.resize();
+    }
     if (!this.scene) return;
+    if (quality === 'ultra') this.ultra.enter(this.view, this.level.venue.theme);
+    else this.ultra?.leave();
     setOutlines(this.scene, this.outlines);
-    if (this.key) this.key.castShadow = quality === 'best';
+    if (this.key) this.key.castShadow = quality === 'best' || quality === 'ultra';
     if (quality !== 'best') this.bloom?.dispose();
   }
 
   get outlines() {
-    return this.quality !== 'fast';
+    return this.quality === 'best' || this.quality === 'fancy';
   }
 
   // (Re)build the guy in whatever the crew is wearing tonight.
@@ -197,7 +211,7 @@ export class Client {
   }
 
   addNpc([id, kind, name, look]) {
-    const mesh = makeNpc(kind, look, this.venueId);
+    const mesh = makeNpc(kind, look, this.venueId, name);
     mesh.visible = false;
     if (!this.outlines) setOutlines(mesh, false);
     this.scene.add(mesh);
@@ -698,7 +712,8 @@ export class Client {
     if (!this.scene || this.slow < 3) return;
     this.slow = 0;
     // Give up the frills first, then sharpness, then the outlines.
-    if (this.quality === 'best') this.setQuality('fancy');
+    if (this.quality === 'ultra') this.setQuality('best');
+    else if (this.quality === 'best') this.setQuality('fancy');
     else if (this.sharpness <= 1 && this.quality === 'fancy') this.setQuality('fast');
     else if (this.sharpness > 0.6) {
       this.sharpness = Math.max(0.6, this.sharpness - 0.25);
@@ -1445,7 +1460,8 @@ export class Client {
     const r = this.renderer;
     r.setViewport(0, 0, innerWidth, innerHeight);
     r.setScissorTest(false);
-    if (this.quality === 'best' && this.bloom) this.bloom.render(this.scene, this.camera);
+    if (this.quality === 'ultra') this.ultra.render(this.scene, this.camera, this.time);
+    else if (this.quality === 'best' && this.bloom) this.bloom.render(this.scene, this.camera);
     else r.render(this.scene, this.camera);
 
     // Security camera: watch yourselves be a disaster.
@@ -1479,7 +1495,9 @@ export class Client {
     r.setViewport(x, y, w, h);
     r.setScissor(x, y, w, h);
     r.setScissorTest(true);
+    r.shadowMap.autoUpdate = false; // this frame's shadows are already drawn
     r.render(this.scene, this.spyCamera);
+    r.shadowMap.autoUpdate = true;
     r.setScissorTest(false);
     const pip = document.getElementById('pip');
     Object.assign(pip.style, { width: `${w}px`, height: `${h}px`, right: '16px', bottom: `${y}px` });

@@ -62,9 +62,11 @@ const once = (key, make) => {
   if (!cache.has(key)) cache.set(key, make());
   return cache.get(key);
 };
+// Note on a texture what it is a picture of, for the realistic graphics.
+const picture = (texture, kind, color) => Object.assign(texture, { userData: { ultra: { kind, color } } });
 
 export function floorTexture(room) {
-  return once(`floor-${room.floor}-${room.style}`, () => canvasTexture(256, 256, (g) => {
+  return once(`floor-${room.floor}-${room.style}`, () => picture(canvasTexture(256, 256, (g) => {
     const random = rng(room.floor + 7);
     const tone = (k) => hex(shade(room.floor, k));
     g.fillStyle = tone(1);
@@ -154,11 +156,11 @@ export function floorTexture(room) {
         }
       }
     }
-  }));
+  }), room.style || 'carpet', room.floor));
 }
 
 function wallTexture(kind, color) {
-  return once(`wall-${kind}-${color}`, () => canvasTexture(256, 256, (g) => {
+  return once(`wall-${kind}-${color}`, () => picture(canvasTexture(256, 256, (g) => {
     const random = rng(color + 3);
     const tone = (k) => hex(shade(color, k));
     g.fillStyle = tone(1);
@@ -218,7 +220,7 @@ function wallTexture(kind, color) {
         for (let x = (y / 64) % 2 ? 64 : 0; x < 256; x += 128) g.fillRect(x, y, 2, 64);
       }
     }
-  }));
+  }), ['stripes', 'velvet', 'panels'].includes(kind) ? kind : 'stone', color));
 }
 
 const gradientStrip = () => once('ao-strip', () => canvasTexture(4, 64, (g) => {
@@ -673,7 +675,7 @@ function decals(root, quads, map) {
   geometry.setIndex(index);
   const material = new THREE.MeshBasicMaterial({ map, transparent: true, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1 });
   const mesh = new THREE.Mesh(geometry, material);
-  mesh.userData.keep = true;
+  mesh.userData.keep = mesh.userData.fakeShade = true;
   mesh.renderOrder = 1;
   root.add(mesh);
 }
@@ -783,7 +785,7 @@ function porthole(root, glows, [x, z, facing]) {
 }
 
 export function rug(root, [x, z, w, d, base, trim]) {
-  const map = once(`rug-${base}-${trim}-${w}-${d}`, () => canvasTexture(256, 256, (g) => {
+  const map = once(`rug-${base}-${trim}-${w}-${d}`, () => picture(canvasTexture(256, 256, (g) => {
     g.fillStyle = base;
     g.fillRect(0, 0, 256, 256);
     g.strokeStyle = trim;
@@ -808,7 +810,7 @@ export function rug(root, [x, z, w, d, base, trim]) {
     g.beginPath();
     g.arc(128, 128, 13, 0, 7);
     g.fill();
-  }, { repeat: false }));
+  }, { repeat: false }), 'rug', 0xffffff));
   const m = new THREE.Mesh(new THREE.PlaneGeometry(w, d), toon({ map }));
   m.rotation.x = -Math.PI / 2;
   m.position.set(x, 0.0085, z);
@@ -972,6 +974,7 @@ function ocean(root) {
     }
   });
   map.repeat.set(30, 30);
+  picture(map, 'water', 0x165b86);
   const sea = new THREE.Mesh(new THREE.PlaneGeometry(130, 130), toon({ map }));
   sea.rotation.x = -Math.PI / 2;
   sea.position.y = -0.3;
@@ -1057,6 +1060,7 @@ export function buildScene(level) {
     lawn.rotation.x = -Math.PI / 2;
     lawn.position.y = -0.02;
     lawn.userData.keep = true;
+    lawn.userData.ultra = { kind: 'grass', color: 0x1f3a30 };
     lawn.renderOrder = 5;
     shell.add(lawn);
     town(shell);
@@ -1126,7 +1130,7 @@ export function buildScene(level) {
       for (let j = 0; j < 5; j++) {
         const m = box(shell, 0, [f.minX + (i + 0.5) * tw, 0.008, f.minZ + (j + 0.5) * td], [tw - 0.05, 0.012, td - 0.05]);
         m.material = new THREE.MeshBasicMaterial({ color: cols[(i + j) % 4], transparent: true, opacity: 0.55, depthWrite: false });
-        m.userData.keep = true; // they flash
+        m.userData.keep = m.userData.dance = true; // they flash
         m.renderOrder = 2;
         tiles.push(m);
       }

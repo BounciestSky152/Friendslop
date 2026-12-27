@@ -7,7 +7,7 @@ import { Client } from './client.js';
 import { hostRoom, joinRoom, soloRoom, enterPublic, probePublic, cleanCode, every, PUBLIC_SLOTS } from './net.js';
 import { CFG } from './config.js';
 import { cleanCampaign, newCampaign } from './progress.js';
-import { isTouch } from './device.js';
+import { isTouch, strongGraphics } from './device.js';
 import { TouchControls } from './touch.js';
 import { startAttract } from './attract.js';
 
@@ -43,7 +43,9 @@ const saved = store.get('settings', {});
 const settings = { sensitivity: 1, volume: 0.8, music: 0.5, graphics: isTouch ? 'fancy' : 'best', cam: !isTouch, ...saved };
 // "Fancy" used to be the top setting, so anyone still on it moves up with it.
 if (!saved.v && settings.graphics === 'fancy' && !isTouch) settings.graphics = 'best';
-settings.v = 2;
+// The same for "ultra", on computers that can draw it.
+if ((saved.v || 0) < 3 && settings.graphics === 'best' && strongGraphics()) settings.graphics = 'ultra';
+settings.v = 3;
 if (isTouch) document.body.classList.add('touch');
 const iPhone = /iPhone|iPad|iPod/.test(navigator.userAgent);
 $('ios-tip').hidden = !(iPhone && !navigator.standalone);
@@ -149,7 +151,7 @@ let started = false;
 fontsReady.then(() => {
   if (started) return;
   try {
-    stopAttract = startAttract($('attract'));
+    stopAttract = startAttract($('attract'), { ultra: settings.graphics === 'ultra' });
   } catch (err) {
     console.warn('No title scene:', err.message);
   }

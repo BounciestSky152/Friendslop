@@ -169,6 +169,7 @@ export function buildClubhouse(level, campaign) {
   lawn.rotation.x = -Math.PI / 2;
   lawn.position.y = -0.02;
   lawn.userData.keep = true;
+  lawn.userData.ultra = { kind: 'grass', color: 0x1f3a30 };
   lawn.renderOrder = 5;
   shell.add(lawn);
   town(shell);

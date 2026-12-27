@@ -303,6 +303,24 @@ try {
 
   const fpsInfo = await page.evaluate(() => ({ calls: window.onguy.client.renderer.info.render.calls }));
   console.log('draw calls', fpsInfo.calls);
+
+  // "Ultra": the same party in realistic materials, with real people, and back.
+  // Software rendering is very slow at it, hence the long waits.
+  const objects = () => page.evaluate(() => { let n = 0; window.onguy.client.scene.traverse((o) => { if (o.isMesh) n++; }); return n; });
+  await page.evaluate(() => { window.onguy.client.pace = () => {}; });
+  const before = await objects();
+  await page.evaluate(() => window.onguy.client.setQuality('ultra'));
+  await page.waitForFunction(() => window.onguy.client.npcs.length > 0 && window.onguy.client.npcs.every(
+    (n) => n.mesh.children.some((c) => c.userData.realPerson),
+  ), null, { timeout: 300000 });
+  await frames(2);
+  await page.screenshot({ path: `${OUT}/38-ultra.png`, timeout: 300000 });
+  console.log('ultra: everyone at the party is a real person');
+  await page.evaluate(() => window.onguy.client.setQuality('best'));
+  await frames(2);
+  assert.equal(await page.evaluate(() => window.onguy.client.npcs.some((n) => n.mesh.children.some((c) => c.userData.realPerson))), false);
+  assert.ok((await objects()) <= before + 5, 'leaving ultra takes its meshes with it');
+  console.log('and back to the cartoon');
 } catch (err) {
   console.error('TOUR FAILED:', err.message);
   await shot('tour-fail').catch(() => {});

@@ -4,7 +4,7 @@ import * as THREE from '../vendor/three.module.js';
 
 const VERTEX = 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }';
 
-const shader = (fragmentShader, uniforms, extra) => new THREE.ShaderMaterial({
+export const shader = (fragmentShader, uniforms, extra) => new THREE.ShaderMaterial({
   vertexShader: VERTEX, fragmentShader, uniforms, depthTest: false, depthWrite: false, ...extra,
 });
 
@@ -34,6 +34,7 @@ export class Bloom {
     this.bright = shader(`${TAPS}
       void main() {
         vec3 c = min(taps(1.0), vec3(6.0));
+        if (isnan(c.r + c.g + c.b)) c = vec3(0.0); // one bad pixel must not spread
         float peak = max(c.r, max(c.g, c.b));
         gl_FragColor = vec4(c * smoothstep(1.05, 1.9, peak), 1.0);
       }`, { map: { value: null }, texel: texel() });
@@ -77,19 +78,27 @@ export class Bloom {
     this.renderer.render(this.quad, this.camera);
   }
 
-  render(scene, camera) {
+  // The glow around whatever in `full` is brighter than white.
+  halo(full) {
     const r = this.renderer;
     this.resize();
-    const { scene: full, mips } = this.targets;
-    r.setRenderTarget(full);
-    r.render(scene, camera);
+    const { mips } = this.targets;
     this.pass(this.bright, mips[0], full);
     for (let i = 1; i < mips.length; i++) this.pass(this.down, mips[i], mips[i - 1]);
     r.autoClear = false;
     for (let i = mips.length - 1; i > 0; i--) this.pass(this.up, mips[i - 1], mips[i]);
     r.autoClear = true;
+    return mips[0].texture;
+  }
+
+  render(scene, camera) {
+    const r = this.renderer;
+    this.resize();
+    const full = this.targets.scene;
+    r.setRenderTarget(full);
+    r.render(scene, camera);
+    this.final.uniforms.halo.value = this.halo(full);
     this.final.uniforms.base.value = full.texture;
-    this.final.uniforms.halo.value = mips[0].texture;
     this.pass(this.final, null);
   }
 

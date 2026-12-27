@@ -3,13 +3,15 @@ import * as THREE from '../vendor/three.module.js';
 import { buildLevel } from './level.js';
 import { buildScene, updateStations, followShadows } from './scene.js';
 import { Bloom } from './post.js';
+import { Ultra } from './ultra/index.js';
 import { makeGuy, poseGuy, makeRaccoon, makeNpc } from './models.js';
 import { createBody, shoulder, torsoPoint } from './sim/body.js';
 import { Effects } from './fx.js';
 import { PLAYER_COLORS } from './config.js';
+import { setOutlines } from './look.js';
 import { isTouch } from './device.js';
 
-export function startAttract(canvas) {
+export function startAttract(canvas, { ultra = false } = {}) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: !isTouch });
   renderer.setPixelRatio(Math.min(devicePixelRatio, isTouch ? 1 : 1.5));
   renderer.toneMapping = THREE.NeutralToneMapping;
@@ -19,10 +21,22 @@ export function startAttract(canvas) {
   const bloom = !isTouch && Bloom.supported(renderer) ? new Bloom(renderer) : null;
   const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 140);
   const level = buildLevel('mansion', 4);
-  const { scene, tiles, parts, animate, key } = buildScene(level);
+  const view = buildScene(level);
+  const { scene, tiles, parts, animate, key } = view;
   key.castShadow = !isTouch;
   followShadows(key, 0, -2.5);
-  const draw = () => (bloom ? bloom.render(scene, camera) : renderer.render(scene, camera));
+  const real = ultra && Ultra.supported(renderer) ? new Ultra(renderer) : null;
+  real?.enter(view, level.venue.theme);
+  if (real) {
+    setOutlines(scene, false);
+    // A still backdrop has to be redrawn once the people and pictures arrive.
+    THREE.DefaultLoadingManager.onLoad = () => still && draw();
+  }
+  let time = 0;
+  const draw = () => {
+    if (real) return real.render(scene, camera, time);
+    return bloom ? bloom.render(scene, camera) : renderer.render(scene, camera);
+  };
   const fx = new Effects(scene);
 
   const guy = makeGuy();
@@ -70,7 +84,6 @@ export function startAttract(canvas) {
   const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
   let frame = 0;
   let last = 0;
-  let time = 0;
   let slow = 0;
   const tick = (now) => {
     frame = requestAnimationFrame(tick);
@@ -128,6 +141,8 @@ export function startAttract(canvas) {
   return () => {
     cancelAnimationFrame(frame);
     removeEventListener('resize', resize);
+    if (real) THREE.DefaultLoadingManager.onLoad = () => {};
+    real?.leave();
     bloom?.dispose();
     key.shadow.dispose();
     renderer.dispose();

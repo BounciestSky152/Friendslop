@@ -105,6 +105,7 @@ export class Effects {
       PUFFS,
     );
     this.shadows = instanced(new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2), shadowMaterial(0.46), SHADOWS);
+    this.shadows.userData.fakeShade = true; // real shadows replace these in "ultra"
     this.shadows.renderOrder = 1;
     this.bits = [];
     this.dusts = [];

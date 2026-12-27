@@ -3,6 +3,8 @@ import * as THREE from '../vendor/three.module.js';
 import { ITEMS } from './items.js';
 import { mat, outline, PAINT, PAINT_RIM } from './look.js';
 import { PEBBLE, TUBE, WIRE, CONE, TAPER, RING, sphereFor, roundedBox, lathed, forScenery, forHand } from './shapes.js';
+import { SURFACES, surfaceFor, madeOf } from './ultra/surfaces.js';
+import { personFor } from './ultra/people.js';
 
 export { mat };
 const flat = (color) => new THREE.MeshBasicMaterial({ color });
@@ -27,6 +29,7 @@ const limb = (p, color, pos, r, h) => round(part(p, TAPER, color, pos, [r, h, r]
 // A lathed profile, optionally squashed front to back.
 const turn = (p, color, pos, points, { soft = true, squash = 1, around = 32 } = {}) =>
   part(p, lathed(points, soft, around), color, pos, [1, 1, squash]);
+const HOOP = new THREE.TorusGeometry(1, 0.045, 8, 40); // the thin rim of a net
 const ring = (p, color, pos, r, flatOnGround = true) => {
   const m = part(p, RING, color, pos, [r, r, r]);
   if (flatOnGround) m.rotation.x = Math.PI / 2;
@@ -42,6 +45,14 @@ const group = (parent, x = 0, y = 0, z = 0) => {
 // not inked, so a face does not fill up with lines.
 const detail = (parent) => ({ add: (m) => { m.userData.fine = true; parent.add(m); } });
 const tint = (color, k) => new THREE.Color(color).multiplyScalar(k).getHex();
+// Two takes on a feature, one for the cartoon look and one for the realistic
+// ("ultra") graphics, which show only theirs.
+const variant = (parent, style, ink = true) => {
+  const g = group(parent);
+  Object.assign(g.userData, { style, noInk: !ink || parent.userData.noInk, noShade: parent.userData.noShade });
+  g.visible = style === 'toon';
+  return g;
+};
 
 const UP = new THREE.Vector3(0, 1, 0);
 const tmpA = new THREE.Vector3();
@@ -126,6 +137,7 @@ function merge(meshes, matrixOf, material) {
   const normal = [];
   const uv = [];
   const color = [];
+  const surface = [];
   const index = [];
   const v = new THREE.Vector3();
   const normalMatrix = new THREE.Matrix3();
@@ -137,7 +149,11 @@ function merge(meshes, matrixOf, material) {
     const p = g.attributes.position;
     const paint = mesh.material.userData.paint ? mesh.material.color : null;
     const shade = mesh.userData.shade;
+    const made = g.attributes.surface;
+    const stuff = SURFACES[mesh.userData.surface || surfaceFor(mesh.material.color?.getHex())];
     for (let i = 0; i < p.count; i++) {
+      if (made) surface.push(made.getX(i), made.getY(i), made.getZ(i), made.getW(i));
+      else surface.push(...stuff);
       v.fromBufferAttribute(p, i).applyMatrix4(matrix);
       position.push(v.x, v.y, v.z);
       v.fromBufferAttribute(g.attributes.normal, i).applyMatrix3(normalMatrix).normalize();
@@ -157,6 +173,7 @@ function merge(meshes, matrixOf, material) {
   out.setAttribute('normal', new THREE.Float32BufferAttribute(normal, 3));
   out.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
   out.setAttribute('color', new THREE.Float32BufferAttribute(color, 3));
+  out.setAttribute('surface', new THREE.Float32BufferAttribute(surface, 4));
   out.setIndex(index);
   const mesh = new THREE.Mesh(out, material);
   mesh.userData.baked = true;
@@ -212,6 +229,7 @@ export function bakeStatic(root, { ink = null, casts = false } = {}) {
     if (material === PAINT) for (const m of list) m.userData.shade = grounding(m);
     const merged = merge(list, (m) => m.matrixWorld, material);
     merged.castShadow = casts; // walls only catch: a room is not a cave
+    merged.userData.static = true;
     list.forEach((m) => m.removeFromParent());
     root.add(merged);
     if (material === PAINT && ink) outline(merged, ink);
@@ -224,54 +242,144 @@ const SADDLE = 0x6f7482;
 const DARK = 0x2b2a33;
 const LIGHT = 0xe4e2dc;
 
+// The realistic raccoon's head is one sculpted surface: skull, pointed muzzle
+// and fluffy cheeks, with the mask and markings painted into the fur.
+let sculpted = null;
+const ease = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
+function raccoonSkull() {
+  if (sculpted) return sculpted;
+  const g = new THREE.SphereGeometry(1, 72, 54);
+  const p = g.attributes.position;
+  const colors = new Float32Array(p.count * 3);
+  const stuff = new Float32Array(p.count * 4);
+  const aim = (x, y, z) => new THREE.Vector3(x, y, z).normalize();
+  const snout = aim(0, -0.36, -1);
+  const cheeks = [aim(-1, -0.45, -0.3), aim(1, -0.45, -0.3)];
+  const sockets = [aim(-0.44, 0.13, -0.89), aim(0.44, 0.13, -0.89)];
+  const near = (a, b, spread) => Math.exp(-(1 - a.dot(b)) / spread);
+  const [grey, crown, pale, mask] = [0x8a8d98, 0x55565f, 0xdcd8ce, 0x121016].map((c) => new THREE.Color(c));
+  const paint = new THREE.Color();
+  const d = new THREE.Vector3();
+  const v = new THREE.Vector3();
+  // How far inside a tilted oval patch a point is (mirrored left to right).
+  const patch = (x, y, z, cx, cy, cz, rx, ry, rz, tilt) => {
+    const c = Math.cos(tilt);
+    const s = Math.sin(tilt);
+    const u = (x - cx) * c + (y - cy) * s;
+    const w = -(x - cx) * s + (y - cy) * c;
+    return 1 - ease(((u / rx) ** 2 + (w / ry) ** 2 + ((z - cz) / rz) ** 2 - 0.55) / 0.9);
+  };
+  for (let i = 0; i < p.count; i++) {
+    d.fromBufferAttribute(p, i);
+    v.set(d.x * 0.18, d.y * 0.157, d.z * 0.16);
+    const nose = near(d, snout, 0.085);
+    v.x *= 1 - 0.38 * nose;
+    v.addScaledVector(snout, 0.084 * nose ** 1.4);
+    const fluff = Math.max(near(d, cheeks[0], 0.045), near(d, cheeks[1], 0.045));
+    v.addScaledVector(d.x < 0 ? cheeks[0] : cheeks[1], 0.048 * fluff);
+    const socket = Math.max(near(d, sockets[0], 0.012), near(d, sockets[1], 0.012));
+    v.addScaledVector(sockets[d.x < 0 ? 0 : 1], -0.009 * socket);
+    p.setXYZ(i, v.x, v.y, v.z);
+
+    const x = Math.abs(v.x);
+    const { y, z } = v;
+    paint.copy(grey).lerp(crown, Math.min(1, ease((y - 0.06) / 0.09) * 0.8 + ease(z / 0.1) * 0.35));
+    paint.lerp(pale, Math.max(patch(x, y, z, 0, -0.07, -0.2, 0.064, 0.046, 0.09, 0), patch(x, y, z, 0.085, -0.07, -0.12, 0.062, 0.038, 0.07, 0), ease((-0.092 - y) / 0.03)));
+    paint.lerp(mask, Math.max(patch(x, y, z, 0.074, 0.012, -0.138, 0.062, 0.036, 0.075, -0.32), patch(x, y, z, 0.13, -0.022, -0.095, 0.05, 0.028, 0.065, -0.5)));
+    paint.lerp(pale, patch(x, y, z, 0.068, 0.07, -0.128, 0.058, 0.022, 0.07, 0.2));
+    paint.lerp(mask, (1 - ease((x - 0.008) / 0.012)) * ease((y - 0.035) / 0.03) * ease((-z - 0.07) / 0.05) * 0.8);
+    // Grizzled: no two tufts quite alike.
+    const speck = Math.sin(i * 12.9898) * 43758.5453;
+    paint.multiplyScalar(0.84 + 0.32 * (speck - Math.floor(speck)));
+    colors.set([paint.r, paint.g, paint.b], i * 3);
+    const long = 0.0085 + 0.022 * fluff + 0.008 * ease(z / 0.12) - 0.005 * nose - 0.005 * Math.max(near(d, sockets[0], 0.02), near(d, sockets[1], 0.02));
+    stuff.set([0.8, 0, SURFACES.fur[2], Math.max(0.0045, long)], i * 4);
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  g.setAttribute('surface', new THREE.BufferAttribute(stuff, 4));
+  // Smooth normals across the seam where the sphere was closed.
+  g.computeVertexNormals();
+  const n = g.attributes.normal;
+  const sums = new Map();
+  const keys = [];
+  for (let i = 0; i < p.count; i++) {
+    const key = `${p.getX(i).toFixed(4)},${p.getY(i).toFixed(4)},${p.getZ(i).toFixed(4)}`;
+    keys.push(key);
+    if (!sums.has(key)) sums.set(key, new THREE.Vector3());
+    sums.get(key).add(v.fromBufferAttribute(n, i));
+  }
+  keys.forEach((key, i) => n.setXYZ(i, ...v.copy(sums.get(key)).normalize().toArray()));
+  return (sculpted = g);
+}
+
 export function raccoonHead(parent) {
   const head = group(parent);
   const face = detail(head);
+  // Two heads: the cartoon one, built from balls, and the realistic sculpt.
+  const toon = variant(head, 'toon');
+  const bits = detail(toon);
+  const real = variant(head, 'real', false);
+  const hairs = detail(real);
+  const skull = new THREE.Mesh(raccoonSkull(), PAINT_RIM);
+  skull.castShadow = true;
+  real.add(skull);
   // Skull and brow.
-  ball(head, FUR, [0, 0, 0], 0.172, [1.13, 0.95, 1]);
-  ball(face, FUR, [0, 0.05, -0.035], 0.13, [1.2, 0.82, 1]);
+  ball(toon, FUR, [0, 0, 0], 0.172, [1.13, 0.95, 1]);
+  ball(bits, FUR, [0, 0.05, -0.035], 0.13, [1.2, 0.82, 1]);
   const eyes = group(head, 0, 0.026, -0.165);
   eyes.userData.noInk = eyes.userData.noShade = true;
+  const cartoon = variant(eyes, 'toon');
+  const true_ = variant(eyes, 'real');
   for (const s of [-1, 1]) {
     // The bandit mask, sweeping back towards the ears.
-    ball(face, DARK, [s * 0.076, 0.012, -0.128], 0.073, [1.18, 0.8, 0.63]).rotation.z = s * 0.35;
-    ball(face, DARK, [s * 0.134, -0.016, -0.094], 0.048, [1.15, 0.7, 0.9]).rotation.z = s * 0.6;
+    ball(bits, DARK, [s * 0.076, 0.012, -0.128], 0.073, [1.18, 0.8, 0.63]).rotation.z = s * 0.35;
+    ball(bits, DARK, [s * 0.134, -0.016, -0.094], 0.048, [1.15, 0.7, 0.9]).rotation.z = s * 0.6;
     // Pale brows and muzzle sides frame it.
-    ball(face, LIGHT, [s * 0.07, 0.092, -0.134], 0.038, [1.4, 0.46, 0.62]).rotation.z = -s * 0.14;
-    ball(face, LIGHT, [s * 0.1, -0.072, -0.108], 0.062, [1.25, 0.72, 0.9]);
+    ball(bits, LIGHT, [s * 0.07, 0.092, -0.134], 0.038, [1.4, 0.46, 0.62]).rotation.z = -s * 0.14;
+    ball(bits, LIGHT, [s * 0.1, -0.072, -0.108], 0.062, [1.25, 0.72, 0.9]);
     // Cheek fluff.
     for (const [x, y, z, a, c] of [[0.184, -0.04, -0.04, 2.02, FUR], [0.172, -0.084, -0.036, 2.45, LIGHT]]) {
-      cone(head, c, [s * x, y, z], 0.042, 0.1).rotation.z = -s * a;
+      cone(toon, c, [s * x, y, z], 0.042, 0.1).rotation.z = -s * a;
     }
     // Ears: a furry shell, pink inside, dark at the tip.
     cone(head, FUR, [s * 0.118, 0.17, 0.012], 0.072, 0.13).rotation.z = -s * 0.34;
     cone(face, DARK, [s * 0.1322, 0.2105, 0.012], 0.027, 0.048).rotation.z = -s * 0.34;
     cone(face, 0xd98ba6, [s * 0.117, 0.163, -0.022], 0.036, 0.08).rotation.z = -s * 0.34;
     for (const [dy, tilt] of [[0.008, 0.16], [-0.016, -0.1]]) {
-      tube(face, 0xf4f2ee, [s * 0.095, -0.056 + dy, -0.205], 0.0018, 0.1).rotation.z = Math.PI / 2 + s * tilt;
+      tube(bits, 0xf4f2ee, [s * 0.095, -0.056 + dy, -0.205], 0.0018, 0.1).rotation.z = Math.PI / 2 + s * tilt;
+      tube(hairs, 0xd8d6d0, [s * 0.072, -0.087 + dy * 0.6, -0.212], 0.0009, 0.095).rotation.z = Math.PI / 2 + s * tilt;
     }
     // Eyes: white, brown iris, pupil and two glints, under a heavy lid.
-    ball(eyes, 0xffffff, [s * 0.068, 0, 0], 0.04);
-    ball(eyes, 0x6b3f1e, [s * 0.066, -0.002, -0.025], 0.027);
-    ball(eyes, 0x120d18, [s * 0.065, -0.002, -0.04], 0.018);
-    ball(eyes, 0xffffff, [s * 0.065 + 0.01, 0.011, -0.056], 0.0075);
-    ball(eyes, 0xffffff, [s * 0.065 - 0.008, -0.01, -0.056], 0.0035);
+    ball(cartoon, 0xffffff, [s * 0.068, 0, 0], 0.04);
+    ball(cartoon, 0x6b3f1e, [s * 0.066, -0.002, -0.025], 0.027);
+    ball(cartoon, 0x120d18, [s * 0.065, -0.002, -0.04], 0.018);
+    ball(cartoon, 0xffffff, [s * 0.065 + 0.01, 0.011, -0.056], 0.0075);
+    ball(cartoon, 0xffffff, [s * 0.065 - 0.008, -0.01, -0.056], 0.0035);
+    // A real raccoon's: small, nearly black, wet, set into the mask.
+    ball(true_, 0x3a1e0a, [s * 0.072, -0.004, 0.024], 0.0185);
+    ball(true_, 0x040202, [s * 0.073, -0.004, 0.012], 0.0115);
+    ball(true_, 0xf4f4f4, [s * 0.073 + 0.006, 0.004, 0.0015], 0.0028);
   }
   // Snout, whisker pads, a glossy nose and a chin.
-  ball(face, FUR, [0, -0.006, -0.148], 0.058, [0.85, 0.85, 1.15]);
-  ball(head, LIGHT, [0, -0.056, -0.15], 0.072, [1.15, 0.76, 1.05]);
-  for (const s of [-1, 1]) ball(face, LIGHT, [s * 0.03, -0.064, -0.192], 0.036, [1.05, 0.85, 0.9]);
-  ball(head, 0x14131a, [0, -0.034, -0.229], 0.029, [1.2, 0.86, 0.95]);
-  ball(face, 0xa8a4c0, [0.01, -0.022, -0.255], 0.0068);
-  ball(head, LIGHT, [0, -0.118, -0.128], 0.044, [1.2, 0.7, 1]);
+  ball(bits, FUR, [0, -0.006, -0.148], 0.058, [0.85, 0.85, 1.15]);
+  ball(toon, LIGHT, [0, -0.056, -0.15], 0.072, [1.15, 0.76, 1.05]);
+  for (const s of [-1, 1]) ball(bits, LIGHT, [s * 0.03, -0.064, -0.192], 0.036, [1.05, 0.85, 0.9]);
+  ball(toon, 0x14131a, [0, -0.034, -0.229], 0.029, [1.2, 0.86, 0.95]);
+  ball(bits, 0xa8a4c0, [0.01, -0.022, -0.255], 0.0068);
+  ball(toon, LIGHT, [0, -0.118, -0.128], 0.044, [1.2, 0.7, 1]);
+  ball(real, 0x14131a, [0, -0.073, -0.232], 0.021, [1.25, 0.86, 0.85]); // the real nose
   // A little forelock, and the stripe down the brow.
   for (const [x, a, h] of [[0, 0, 0.074], [-0.026, 0.5, 0.056], [0.026, -0.5, 0.056]]) {
-    cone(face, FUR, [x, 0.166, -0.05], 0.022, h).rotation.set(-0.55, 0, a);
+    cone(bits, FUR, [x, 0.166, -0.05], 0.022, h).rotation.set(-0.55, 0, a);
   }
-  ball(face, DARK, [0, 0.084, -0.155], 0.018, [0.6, 1.8, 0.75]).rotation.x = -0.55;
+  ball(bits, DARK, [0, 0.084, -0.155], 0.018, [0.6, 1.8, 0.75]).rotation.x = -0.55;
   head.userData.mouth = ball(head, 0x3a1218, [0, -0.099, -0.2], 0.028, [1.3, 0.15, 0.6]);
   head.userData.mouth.userData.keep = true;
+  head.userData.mouth.userData.real = { position: [0, -0.108, -0.19], scale: [0.8, 1, 0.8] };
   head.userData.eyes = eyes;
+  madeOf(eyes, {}, 'eye');
+  for (const c of eyes.children) c.children.forEach((m) => { m.userData.surface = 'eye'; });
+  madeOf(head, { 0xd98ba6: 'skin', 0xf4f2ee: 'hair', 0xd8d6d0: 'silk', 0x14131a: 'wet', 0xa8a4c0: 'wet', 0x3a1218: 'wet' }, 'furFace');
   return head;
 }
 
@@ -284,6 +392,7 @@ export function striped(parent, segments, radius) {
   for (let i = 0; i < segments; i++) {
     const link = ball(tail, i % 2 ? DARK : FUR, [0, 0, 0], radius * (1 - i * 0.05), [1, 1, 1.35]);
     link.userData.keep = true;
+    link.userData.surface = 'furLong';
     outline(link, 'bold');
     links.push(link);
   }
@@ -384,6 +493,7 @@ export function makeRaccoon(color, flair = '') {
     cone(coat, LIGHT, [x, y, -0.244], 0.028, 0.085).rotation.set(-2.65, 0, a);
   }
   for (const s of [-1, 1]) ball(coat, FUR, [s * 0.137, 0.228, 0.15], 0.084, [0.7, 1.08, 1.15]); // haunches
+  madeOf(body, {}, 'fur');
   const head = raccoonHead(body);
   head.position.set(0, 0.445, -0.235);
   head.scale.setScalar(1.12);
@@ -415,6 +525,8 @@ export function makeRaccoon(color, flair = '') {
     curlTail(tail, time, 1, 0.056);
   };
   curlTail(tail, 0, 1, 0.056);
+  madeOf(root, { [DARK]: 'furShort', 0x3d3c49: 'leather', 0x14101c: 'glossy' }, 'cloth');
+  root.userData.capsule = [[0, 0.25, -0.16], [0, 0.25, 0.2], 0.17];
   return bake(root, { ink: 'bold', rim: true, ao: true });
 }
 
@@ -589,6 +701,7 @@ export function makeGuy(style = {}) {
     ball(paw, GLOVE, [inward * 0.086, -0.008, -0.034], 0.031, [1, 1, 1.6]).rotation.y = inward * 0.6;
     ball(detail(paw), 0x625c70, [0, -0.052, -0.022], 0.048, [1.15, 0.38, 1.05]);
     // Shaded on its own: it has not been put at the end of an arm yet.
+    madeOf(paw, {}, 'leather');
     bake(paw, { ink: 'bold', rim: true, ao: true });
     root.add(paw);
     arms[side] = { shoulder, upper, elbow, fore, cuff, paw };
@@ -597,7 +710,11 @@ export function makeGuy(style = {}) {
   const tail = striped(root, 8, 0.11);
   tail.position.set(0.05, 0.42, 0.4);
 
-  root.userData = { torso, neck, head, coat, lower, legs, arms, tail, peek, hat };
+  root.userData = { torso, neck, head, coat, lower, legs, arms, tail, peek, hat, capsule: [[0, 0.3, 0], [0, 1.55, 0], 0.34] };
+  madeOf(root, {
+    [FUR]: 'fur', 0x2a1c14: 'leather', 0x3a281c: 'leather', 0x140e0a: 'leather', 0x1c1c22: 'glossy', 0x4a2c17: 'hair',
+    0xc0293c: 'silk', 0x9b1f36: 'silk', 0xffffff: 'eye', 0x111111: 'eye',
+  }, 'cloth');
   return bake(root, { ink: 'bold', rim: true, ao: true });
 }
 
@@ -666,6 +783,8 @@ export function makeCoatPile(fabric = COAT) {
   turn(hat, 0x4b3b2e, [0, 0, 0], [[0.001, 0], [0.27, 0.002], [0.3, 0.022], [0.28, 0.034], [0.2, 0.02], [0.001, 0.024]], { soft: false, around: 40 });
   turn(hat, 0x4b3b2e, [0, 0.015, 0], [[0.176, 0], [0.17, 0.07], [0.152, 0.15], [0.11, 0.19], [0.05, 0.17], [0.001, 0.163]]);
   turn(hat, 0x1c1c22, [0, 0.028, 0], [[0.18, 0], [0.177, 0.048]], { soft: false });
+  madeOf(g, { 0x1c1c22: 'silk' }, 'cloth');
+  g.userData.capsule = [[-0.25, 0.12, 0], [0.25, 0.12, 0], 0.3];
   return bake(g, { ink: 'bold', rim: true, ao: true });
 }
 
@@ -681,7 +800,7 @@ const HOSTS = { mansion: 0x9b2f8f, museum: 0x7a6a3f, cruise: 0x1b2f5c, casino: 0
 // The outline of a head from the chin up.
 const FACE = [[0.001, -0.215], [0.095, -0.205], [0.172, -0.168], [0.214, -0.108], [0.232, -0.02], [0.238, 0.062], [0.224, 0.15], [0.176, 0.222], [0.096, 0.262], [0.001, 0.274]];
 
-export function makeNpc(kind, look, venue = 'mansion') {
+export function makeNpc(kind, look, venue = 'mansion', name = '') {
   const root = new THREE.Group();
   const skin = SKIN[look % SKIN.length];
   const boss = kind === 'host' ? venue : '';
@@ -763,22 +882,40 @@ export function makeNpc(kind, look, venue = 'mansion') {
   const face = detail(head);
   const eyes = group(head, 0, 0.045, -0.215);
   eyes.userData.noInk = eyes.userData.noShade = true;
+  const cartoon = variant(eyes, 'toon');
+  const true_ = variant(eyes, 'real');
+  const faceToon = variant(head, 'toon', false);
+  const faceReal = variant(head, 'real', false);
+  const toonBits = detail(faceToon);
+  const realBits = detail(faceReal);
   for (const s of [-1, 1]) {
-    ball(eyes, 0xffffff, [s * 0.087, 0, 0], 0.054);
-    ball(eyes, IRIS[look % 3], [s * 0.084, -0.003, -0.037], 0.031);
-    ball(eyes, 0x15101c, [s * 0.083, -0.004, -0.058], 0.017);
-    ball(eyes, 0xffffff, [s * 0.083 + 0.012, 0.012, -0.073], 0.0085);
-    ball(face, tint(skin, 0.9), [s * 0.087, 0.104, -0.222], 0.046, [1.15, 0.24, 0.7]); // lid
-    ball(face, 0xe8857a, [s * 0.142, -0.062, -0.174], 0.034, [1.2, 0.75, 0.3]);
+    ball(cartoon, 0xffffff, [s * 0.087, 0, 0], 0.054);
+    ball(cartoon, IRIS[look % 3], [s * 0.084, -0.003, -0.037], 0.031);
+    ball(cartoon, 0x15101c, [s * 0.083, -0.004, -0.058], 0.017);
+    ball(cartoon, 0xffffff, [s * 0.083 + 0.012, 0.012, -0.073], 0.0085);
+    ball(true_, 0xe9e0dc, [s * 0.08, 0, 0.014], 0.035);
+    ball(true_, IRIS[look % 3], [s * 0.079, -0.002, -0.013], 0.019);
+    ball(true_, 0x0a0608, [s * 0.079, -0.002, -0.029], 0.009);
+    ball(toonBits, tint(skin, 0.9), [s * 0.087, 0.104, -0.222], 0.046, [1.15, 0.24, 0.7]); // lid
+    ball(toonBits, 0xe8857a, [s * 0.142, -0.062, -0.174], 0.034, [1.2, 0.75, 0.3]);
+    ball(realBits, tint(skin, 0.93), [s * 0.081, 0.074, -0.218], 0.042, [1.25, 0.36, 0.62]); // upper lid
+    ball(realBits, tint(skin, 0.97), [s * 0.081, 0.012, -0.214], 0.036, [1.2, 0.26, 0.6]); // lower lid
     ball(head, skin, [s * 0.235, 0, 0.01], 0.056, [0.55, 1.1, 0.82]); // ear
     ball(face, tint(skin, 0.72), [s * 0.259, -0.002, 0.002], 0.027, [0.36, 1, 0.75]);
   }
   const brows = [-1, 1].map((s) => ball(head, 0x3a2416, [s * 0.09, 0.14, -0.226], 0.056, [1, 0.24, 0.36]));
-  ball(face, tint(skin, 0.95), [0, -0.03, -0.242], 0.041, [1.05, 1, 1]); // nose
-  for (const s of [-1, 1]) ball(face, tint(skin, 0.88), [s * 0.027, -0.042, -0.233], 0.022);
+  ball(toonBits, tint(skin, 0.95), [0, -0.03, -0.242], 0.041, [1.05, 1, 1]); // nose
+  for (const s of [-1, 1]) ball(toonBits, tint(skin, 0.88), [s * 0.027, -0.042, -0.233], 0.022);
+  ball(realBits, skin, [0, 0.004, -0.229], 0.024, [0.75, 2.1, 0.85]); // bridge
+  ball(realBits, tint(skin, 0.96), [0, -0.042, -0.242], 0.027, [1.05, 0.85, 0.9]);
+  for (const s of [-1, 1]) ball(realBits, tint(skin, 0.9), [s * 0.022, -0.048, -0.231], 0.017);
+  ball(realBits, tint(skin, 0.86), [0, -0.1, -0.224], 0.026, [1.6, 0.34, 0.6]); // upper lip
+  ball(realBits, tint(skin, 0.9), [0, -0.129, -0.219], 0.026, [1.45, 0.42, 0.6]); // lower lip
   const mouth = ball(head, 0x5a1d24, [0, -0.114, -0.226], 0.05, [1.3, 0.25, 0.5]);
   mouth.userData.keep = true;
-  brows.forEach((b) => { b.userData.keep = true; });
+  mouth.userData.real = { scale: [0.62, 1, 0.7] };
+  head.userData.real = { scale: [0.83, 0.85, 0.83] };
+  brows.forEach((b) => { b.userData.keep = true; b.userData.real = { scale: [0.82, 0.5, 0.7] }; });
 
   const hair = HAIR[look % HAIR.length];
   const lock = (color, pos, r, squash) => ball(head, color, pos, r, squash);
@@ -875,8 +1012,9 @@ export function makeNpc(kind, look, venue = 'mansion') {
   if (control) {
     // The long-handled net.
     const net = group(arms[1], 0, -0.54, 0);
+    net.userData.net = true;
     tube(net, 0x8a6a3c, [0, 0, -0.55], 0.024, 1.15).rotation.x = Math.PI / 2;
-    ring(net, 0xd5dae6, [0, 0, -1.4], 0.29);
+    part(net, HOOP, 0xd5dae6, [0, 0, -1.4], [0.29, 0.29, 0.29]).rotation.x = Math.PI / 2;
     const bag = new THREE.Mesh(
       new THREE.ConeGeometry(0.29, 0.5, 18, 5, true),
       new THREE.MeshBasicMaterial({ color: 0xf4f0e6, wireframe: true, transparent: true, opacity: 0.75 }),
@@ -887,6 +1025,7 @@ export function makeNpc(kind, look, venue = 'mansion') {
   }
   if (kind === 'waiter') {
     const tray = group(arms[0], 0, -0.56, -0.05);
+    tray.userData.tray = true;
     tray.rotation.x = 1.35;
     turn(tray, 0xc9ccd6, [0, -0.012, 0], [[0.001, 0], [0.25, 0.002], [0.27, 0.028], [0.255, 0.032], [0.24, 0.016], [0.001, 0.016]], { soft: false, around: 36 });
     for (const [x, z] of [[-0.11, 0], [0.09, 0.08], [0.06, -0.11]]) {
@@ -894,6 +1033,18 @@ export function makeNpc(kind, look, venue = 'mansion') {
       tube(tray, 0xff6b8a, [x, 0.125, z], 0.044, 0.04);
     }
   }
+
+  const skins = Object.fromEntries([1, 0.97, 0.96, 0.95, 0.93, 0.9, 0.88, 0.86, 0.72].map((k) => [tint(skin, k), 'skin']));
+  madeOf(eyes, {}, 'eye');
+  eyes.traverse((m) => { if (m.isMesh) m.userData.surface = 'eye'; });
+  madeOf(root, {
+    ...skins, 0xe8857a: 'skin', [hair]: 'hair', 0x3a2416: 'hair', 0x6b4a2a: 'hair', 0x2a1a10: 'hair', 0xd8d3e6: 'hair', 0x8b8b90: 'hair', 0xf0f0f0: 'hair',
+    0x5a1d24: 'wet', 0x17131a: 'leather', 0x08070a: 'leather', 0x2a1c14: 'leather', 0x3a2a1a: 'leather', 0x8a6a3c: 'wood',
+  }, 'cloth');
+  root.userData.capsule = [[0, 0.25, 0], [0, 1.62, 0], 0.23 * big];
+  // Who plays this part in "ultra", and what they will need in their hands.
+  root.userData.person = { id: personFor(kind, look, venue, name), kind };
+  root.userData.props = { broom, net: arms[1].children.find((c) => c.userData.net), tray: arms[0].children.find((c) => c.userData.tray) };
 
   let phase = Math.random() * 6;
   const seed = Math.random() * 5;
@@ -919,6 +1070,15 @@ export function makeNpc(kind, look, venue = 'mansion') {
 }
 
 // ------------------------------------------------------------------ items
+// What each piece of loot is mostly made of.
+const LOOT_SURFACE = {
+  shrimp: 'food', cupcake: 'food', cheese: 'food', turkey: 'food', cake: 'food', lobster: 'food',
+  punch: 'glossy', spoon: 'metal', wallet: 'leather', watch: 'gold', candlestick: 'gold', goldduck: 'gold', trophy: 'gold',
+  necklace: 'glossy', vase: 'glossy', plate: 'glossy', bottle: 'glossy', champagne: 'glossy', chair: 'wood', table: 'cloth',
+  trashcan: 'metal', ball: 'glossy', mask: 'gold', coin: 'gold', scarab: 'glossy', idol: 'gold', statuette: 'stone', jar: 'glossy',
+  skull: 'stone', captainhat: 'cloth', chips: 'glossy', goldbar: 'gold', crown: 'gold', bone: 'stone', duck: 'glossy', sandbag: 'cloth',
+};
+
 export function makeItem(type) {
   const g = new THREE.Group();
   const [w, h, d] = ITEMS[type].size;
@@ -1265,6 +1425,7 @@ export function makeItem(type) {
       box(g, 0xff00ff, [0, 0, 0], [w, h, d]);
   }
   g.traverse((o) => { if (o.isMesh) o.geometry = forHand(o.geometry); });
+  madeOf(g, {}, LOOT_SURFACE[type] || 'plain');
   return bake(g, { ao: true });
 }
 
@@ -1304,7 +1465,9 @@ export function makeGadget(type) {
       part(g, PEBBLE, 0, [Math.cos(a) * r, 0.5 + (i % 3) * 0.45, Math.sin(a) * r], [0.7, 0.55, 0.7], puff);
     }
   }
-  return type === 'stink' ? g : bake(g, { ao: true });
+  if (type === 'stink') return g;
+  madeOf(g, {}, 'glossy');
+  return bake(g, { ao: true });
 }
 
 export { flat };
