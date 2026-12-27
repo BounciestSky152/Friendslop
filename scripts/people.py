@@ -175,6 +175,74 @@ for v in range(len(BASE)):
 WEIGHTS[WEIGHTS.sum(1) == 0, 0] = 1
 
 
+# ---------------------------------------------------------------- hands
+# The source body is modelled with stiff, spread fingers. Relax them: draw
+# them together a little and curl each joint, as a hand hangs at rest.
+CURL = {1: (0, 10, 12), 2: (12, 20, 14), 3: (17, 26, 16), 4: (21, 30, 18), 5: (24, 32, 18)}  # degrees, by finger
+CLOSE = {2: 0.55, 4: 0.55, 5: 0.65}  # how much of the splay away from the middle finger to take out
+NAMES = {b['name']: b for b in base_meta['bones']}
+
+
+def about(point, axis, angle):
+    """A rotation about a line, as a 4x4 matrix."""
+    x, y, z = axis / np.linalg.norm(axis)
+    k = np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]])
+    r = np.eye(3) + np.sin(angle) * k + (1 - np.cos(angle)) * k @ k
+    m = np.eye(4)
+    m[:3, :3] = r
+    m[:3, 3] = point - r @ point
+    return m
+
+
+def relax_hands(body):
+    joint = lambda name: body[base_meta['joints'][name]].mean(0)
+    head = lambda bone: joint(f'{bone}____head')
+    moved = {}  # source bone -> its transform
+    for side in 'LR':
+        along = head(f'finger3-1.{side}') - head(f'wrist.{side}')
+        across = head(f'finger5-1.{side}') - head(f'finger2-1.{side}')
+        palm = np.cross(along, across)
+        palm /= np.linalg.norm(palm)
+        if np.dot(joint(f'finger1-3.{side}____tail') - head(f'finger3-1.{side}'), palm) < 0:
+            palm = -palm  # the thumb sits on the palm's side
+        middle = joint(f'finger3-1.{side}____tail') - head(f'finger3-1.{side}')
+        for finger, curls in CURL.items():
+            total = np.eye(4)
+            for segment, degrees in enumerate(curls, 1):
+                bone = f'finger{finger}-{segment}.{side}'
+                start, stop = head(bone), joint(f'{bone}____tail')
+                way = (stop - start) / np.linalg.norm(stop - start)
+                if segment == 1 and finger in CLOSE:
+                    flat = lambda v: v - palm * np.dot(v, palm)
+                    a, b = flat(way), flat(middle)
+                    turn = np.arctan2(np.dot(np.cross(a, b), palm), np.dot(a, b))
+                    total = about(start, palm, turn * CLOSE[finger])
+                    way = total[:3, :3] @ way
+                    start = (total @ np.append(start, 1))[:3]
+                elif segment == 1 and finger == 1:  # the thumb comes in alongside
+                    index = joint(f'finger2-1.{side}____tail') - head(f'finger2-1.{side}')
+                    index /= np.linalg.norm(index)
+                    total = about(start, np.cross(way, index), 0.4 * np.arccos(np.clip(np.dot(way, index), -1, 1)))
+                    way = total[:3, :3] @ way
+                    start = (total @ np.append(start, 1))[:3]
+                else:
+                    start = (total @ np.append(start, 1))[:3]
+                    way = total[:3, :3] @ way
+                # Turning about this axis tips the finger towards the palm.
+                total = about(start, np.cross(way, palm), np.radians(degrees)) @ total
+                moved[bone] = total
+    # Each point follows its bones by their weights.
+    out = body.copy()
+    for v in range(len(body)):
+        ws = [(SOURCE[base['wBone'][k]], base['wVal'][k]) for k in range(base['wOff'][v], base['wOff'][v + 1])]
+        if not any(name in moved for name, _ in ws):
+            continue
+        point = np.append(body[v], 1)
+        total = sum(w for _, w in ws)
+        out[v] = sum(w * (moved.get(name, np.eye(4)) @ point)[:3] for name, w in ws) / total
+    return out
+
+
 # ---------------------------------------------------------------- textures
 TEX = OUT / 'textures'
 done = {}
@@ -281,6 +349,7 @@ def item(kind, ident):
 
 def build(spec):
     body, expressions = shape(spec)
+    body = relax_hands(body)
     joints = {name: body[verts].mean(0) for name, verts in base_meta['joints'].items()}
 
     wear = []  # (part name, catalogue entry, look)
