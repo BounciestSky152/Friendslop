@@ -281,6 +281,7 @@ const PICTURES = [0x3f6f8f, 0x8f5a3f, 0x5b7a4a, 0x7a4a72, 0x9a7a35];
 
 function painting(parent, x, y, z, rotY, i, w = 1.1, h = 0.8) {
   const g = new THREE.Group();
+  g.userData.portrait = { i, w, h, venue: parent.userData.venue }; // for the realistic graphics
   g.position.set(x, y, z);
   g.rotation.y = rotY;
   box(g, 0x8a6420, [0, 0, -0.005], [w + 0.24, h + 0.24, 0.045]);
@@ -1110,6 +1111,7 @@ export function buildScene(level) {
     }
   }
   groundShading(shell, level.solids);
+  props.userData.venue = venue.id;
   DECOR[venue.id]?.(props);
   for (const w of look.windows || []) nightWindow(props, glows, w, look.curtain);
   for (const w of look.portholes || []) porthole(props, glows, w);

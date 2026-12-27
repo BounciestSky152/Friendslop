@@ -1436,6 +1436,7 @@ export function makeItem(type) {
   }
   g.traverse((o) => { if (o.isMesh) o.geometry = forHand(o.geometry); });
   madeOf(g, {}, LOOT_SURFACE[type] || 'plain');
+  g.userData.item = type; // the realistic graphics have their own
   return bake(g, { ao: true });
 }
 

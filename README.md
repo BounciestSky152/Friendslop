@@ -122,9 +122,12 @@ again.
 
 **Ultra**, the default on a computer with a real graphics card, is the realistic
 look: physically based materials, floors and walls textured on the graphics card,
-soft lamp shadows, reflective floors, fur on the raccoons and realistic people.
-The shadows that characters cast are ray traced, pixel by pixel; reflections and
-contact shading are rendering tricks rather than ray tracing.
+soft lamp shadows, reflective floors, fur on the raccoons and realistic people who
+walk, run and shift their weight properly. The food and loot on the tables are
+detailed models, and the portraits on the walls are oil paintings of the cast,
+painted by your graphics card. The shadows that characters cast are ray traced,
+pixel by pixel; reflections and contact shading are rendering tricks rather than
+ray tracing.
 
 **Best**, **Fancy** and **Fast** are the cartoon look: toon shading, ink outlines,
 soft shadows and glowing lamps. Phones start on Fancy.
@@ -184,7 +187,8 @@ js/progress.js upgrades, items, wardrobe, pockets and their prices
 js/quests.js   what the Quest Raccoon sells
 js/look.js     the art style; scene.js and models.js build with it
 js/post.js     the glow pass
-js/ultra/      the realistic renderer: materials, textures, lights, people
+js/ultra/      the realistic renderer: materials, textures, lights, people,
+               how they walk (gait.js), food and loot, portraits
 scripts/people.py  builds assets/people/ from MakeHuman data
 js/client.js   what one player sees and presses
 js/config.js   the core tuning numbers

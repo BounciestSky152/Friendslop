@@ -9,6 +9,8 @@ import { environment, downlights, bulb, Mirror } from './lights.js';
 import { Pipeline } from './pipeline.js';
 import { SURFACES, surfaceFor } from './surfaces.js';
 import { loadPerson, makePerson } from './people.js';
+import { Studio, framed, sitter } from './portraits.js';
+import { realItem, salver } from './items.js';
 
 const GOLD = new THREE.Color(0xd9a93c);
 const WHITE = new THREE.Color(0xffffff);
@@ -62,6 +64,8 @@ export class Ultra {
       view.lights.push(spot); // so power cuts dim them too
       view.scene.add(spot, spot.target);
     }
+    this.studio = new Studio(r);
+    this.small = new Set(); // detail too fine to show in the floor's reflections
     this.gloss = [];
     this.water = null;
     this.stale = true; // the downlights' shadows still have to be drawn
@@ -88,6 +92,7 @@ export class Ultra {
       delete light.userData.cartoon;
     }
     this.env.dispose();
+    this.studio.dispose();
     this.pipeline.dispose();
     this.painter.dispose();
     shared.uCaps.value = shared.uMirrorOn.value = 0;
@@ -127,6 +132,13 @@ export class Ultra {
           prop.position.copy(at);
           prop.rotation.copy(turned);
         });
+        if (name === 'tray') { // proper silver and crystal
+          for (const child of prop.children) this.set(child, 'visible', false);
+          const served = salver();
+          served.traverse((m) => this.seen.add(m));
+          prop.add(served);
+          this.undo.push(() => prop.remove(served));
+        }
       }
       for (const child of o.children) if (!child.isSprite) this.set(child, 'visible', false);
       person.root.userData.realPerson = true;
@@ -143,11 +155,47 @@ export class Ultra {
     }).catch((e) => console.warn('realistic person missing:', e.message));
   }
 
+  // A detailed version of a piece of loot or food, in place of the cartoon one.
+  swap(o) {
+    const real = realItem(o.userData.item);
+    if (!real) return;
+    real.traverse((m) => this.seen.add(m));
+    for (const child of o.children) if (!child.isSprite) this.set(child, 'visible', false);
+    o.add(real);
+    this.small.add(real);
+    this.undo.push(() => {
+      this.small.delete(real);
+      o.remove(real);
+    });
+  }
+
+  // An oil painting in a gilt frame, over the cartoon one.
+  hang(o) {
+    const { i, w, h, venue } = o.userData.portrait;
+    const picture = framed(w, h, venue === 'mansion' || venue === 'museum');
+    picture.traverse((m) => {
+      this.seen.add(m);
+      if (m.isInstancedMesh) this.small.add(m);
+    });
+    o.add(picture);
+    this.undo.push(() => {
+      picture.traverse((m) => this.small.delete(m));
+      o.remove(picture);
+      picture.userData.drop();
+    });
+    const visit = this.visit;
+    this.studio.portrait(sitter(venue, i), w / h, i, this.env.texture)
+      .then((texture) => { if (texture && visit === this.visit) picture.userData.show(texture); })
+      .catch((e) => console.warn('portrait missing:', e.message));
+  }
+
   dress(o) {
     if (this.seen.has(o)) return;
     this.seen.add(o);
     const u = o.userData;
     if (u.person) this.realize(o);
+    if (u.portrait) this.hang(o);
+    if (u.item) this.swap(o);
     if (u.style) this.set(o, 'visible', u.style === 'real');
     if (u.outline || u.fakeShade) this.set(o, 'visible', false);
     if (u.dance) { // the dance floor: lit glass rather than paint
@@ -333,8 +381,10 @@ export class Ultra {
     if (this.gloss.length) {
       this.mirror.resize(this.buffer.x, this.buffer.y);
       for (const floor of this.gloss) floor.visible = false;
+      for (const o of this.small) o.visible = false;
       mirrored = this.mirror.render(r, scene, camera);
       for (const floor of this.gloss) floor.visible = true;
+      for (const o of this.small) o.visible = true;
       // The shadow maps are drawn now: the main picture can reuse them.
       r.shadowMap.autoUpdate = false;
     }
