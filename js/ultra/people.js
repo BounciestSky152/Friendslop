@@ -4,6 +4,7 @@
 import * as THREE from '../../vendor/three.module.js';
 import { teach, fur } from './materials.js';
 import { SURFACES } from './surfaces.js';
+import { gait, foot, hips, solveLeg, smooth, FOOT } from './gait.js';
 
 const AT = new URL('../../assets/people/', import.meta.url);
 const TYPES = { Float32Array, Int16Array, Int8Array, Uint16Array, Uint32Array, Uint8Array };
@@ -22,7 +23,10 @@ export function personFor(kind, look, venue, name = '') {
 const textures = new Map();
 function picture(file, colour) {
   if (!textures.has(file)) {
-    const t = new THREE.TextureLoader().load(new URL(`textures/${file}`, AT).href);
+    let arrived;
+    const ready = new Promise((done) => { arrived = done; });
+    const t = new THREE.TextureLoader().load(new URL(`textures/${file}`, AT).href, arrived, undefined, arrived);
+    t.userData.ready = ready;
     if (colour) t.colorSpace = THREE.SRGBColorSpace;
     t.anisotropy = 8;
     textures.set(file, t);
@@ -166,8 +170,26 @@ function beard(skin, meta, color) {
 
 // ------------------------------------------------------------------ one person
 const X = new THREE.Vector3(1, 0, 0);
+const Z = new THREE.Vector3(0, 0, 1);
 const DOWN = new THREE.Vector3();
 const turnX = new THREE.Quaternion();
+const lean = new THREE.Euler();
+
+// What the gait needs to know about one leg, from where its joints are.
+function legOf(meta, side) {
+  const at = (name) => new THREE.Vector3().fromArray(meta.bones.find((b) => b.name === name).at);
+  const [hip, knee, ankle] = ['thigh', 'shin', 'foot'].map((n) => at(`${n}${side}`));
+  const angle = (from, to) => Math.atan2(from.z - to.z, from.y - to.y); // forwards is -z
+  return {
+    thigh: Math.hypot(knee.y - hip.y, knee.z - hip.z),
+    shin: Math.hypot(ankle.y - knee.y, ankle.z - knee.z),
+    thighAt: angle(hip, knee),
+    shinAt: angle(knee, ankle),
+    ankle,
+    out: ankle.x - hip.x,
+    from: hip.sub(at('hips')),
+  };
+}
 
 // An instance: shares geometry and materials, has its own skeleton.
 export function makePerson(id, template, { kind }) {
@@ -232,6 +254,11 @@ export function makePerson(id, template, { kind }) {
   const grips = { L: new THREE.Group(), R: new THREE.Group() };
   root.add(grips.L, grips.R);
 
+  const legs = { L: legOf(meta, 'L'), R: legOf(meta, 'R') };
+  const length = legs.L.thigh + legs.L.shin;
+  const left = Math.sign(legs.L.from.x) || -1; // which way is their left
+  const size = { ankle: legs.L.ankle.y, toe: FOOT.toe, heel: FOOT.heel };
+
   const faces = meshes.filter((m) => m.morphTargetInfluences);
   const face = (i, v) => { for (const m of faces) m.morphTargetInfluences[i] = v; };
   const bend = (b, angle, from) => {
@@ -239,23 +266,87 @@ export function makePerson(id, template, { kind }) {
     if (from) b.quaternion.multiply(from);
   };
   const hand = new THREE.Vector3();
-  let phase = Math.random() * 6;
+  const here = new THREE.Vector3();
+  const last = new THREE.Vector3(NaN, 0, 0);
+  const joint = new THREE.Vector3();
+  const target = new THREE.Vector3();
+  const unhip = new THREE.Quaternion();
+  const roll = new THREE.Quaternion();
+  let phase = Math.random();
   const seed = Math.random() * 5;
-  const hips = bone.hips.position.clone();
+  const restHips = bone.hips.position.clone();
+  const stance = 0.9 + Math.random() * 0.25; // nobody stands quite like anybody else
+
+  // Put the ankle where the gait wants it, then keep the sole at its angle.
+  const plant = (side, step) => {
+    const leg = legs[side];
+    joint.copy(leg.from).applyQuaternion(bone.hips.quaternion).add(bone.hips.position);
+    target.set(leg.ankle.x, leg.ankle.y + step.u, leg.ankle.z - step.f);
+    const d = joint.y - target.y;
+    const aside = Math.atan2(target.x - joint.x - leg.out, d);
+    const { thigh, shin } = solveLeg(joint.z - target.z, Math.hypot(d, target.x - joint.x - leg.out), leg.thigh, leg.shin);
+    const a = thigh - leg.thighAt;
+    const b = shin - leg.shinAt - a;
+    roll.setFromAxisAngle(Z, aside);
+    bone[`thigh${side}`].quaternion.copy(unhip).multiply(roll).multiply(turnX.setFromAxisAngle(X, a));
+    bone[`shin${side}`].quaternion.setFromAxisAngle(X, b);
+    bone[`foot${side}`].quaternion.setFromAxisAngle(X, -(a + b)).multiply(roll.invert()).multiply(turnX.setFromAxisAngle(X, step.pitch));
+  };
 
   const animate = (dt, { moving, state, talking, shaking, time, swing, angry }) => {
-    phase += dt * moving * 4.6;
-    const stride = Math.min(1, moving / 1.2);
-    for (const [side, offset] of [['L', 0], ['R', Math.PI]]) {
-      const s = Math.sin(phase + offset);
-      const c = Math.cos(phase + offset);
-      const thigh = s * 0.42 * stride;
-      const knee = -Math.max(0, c) * 0.95 * stride - 0.03;
-      bend(bone[`thigh${side}`], thigh);
-      bend(bone[`shin${side}`], knee);
-      bend(bone[`foot${side}`], -(thigh + knee) * 0.6);
-      let arm = -s * 0.32 * stride;
-      let elbow = 0.1 + Math.max(0, -s) * 0.35 * stride;
+    // Step by the ground actually covered, so that feet never skate.
+    root.getWorldPosition(here);
+    const m = root.matrixWorld.elements;
+    const ahead = ((here.x - last.x) * -m[8] + (here.z - last.z) * -m[10]) / Math.hypot(m[8], m[9], m[10]);
+    last.copy(here);
+    // (The game's fastest is under 4 m/s: anything more is somebody being put somewhere.)
+    const speed = Math.min(moving, 4);
+    const w = smooth(0.06, 0.55, speed);
+    const g = gait(Math.max(speed, 0.7), length);
+    // A jump (or the very first look) is not a step.
+    if (Math.abs(ahead) < 0.6) phase = (((phase + ahead / SCALE / g.stride) % 1) + 1) % 1;
+
+    // Standing about, the weight settles on one leg and then the other.
+    const still = 1 - w;
+    const weight = Math.tanh(3 * Math.sin(time * 0.33 * stance + seed * 4)) * still;
+    const ride = hips(phase, g);
+    const yaw = left * ride.twist * w;
+    const tip = left * (ride.roll * w + weight * 0.045);
+    bone.hips.position.copy(restHips);
+    bone.hips.position.x += left * (ride.sway * w + weight * 0.032);
+    bone.hips.position.y += (ride.bob - g.crouch) * w - 0.008 * still;
+    bone.hips.quaternion.setFromEuler(lean.set(0, yaw, tip, 'YXZ'));
+    unhip.copy(bone.hips.quaternion).invert();
+
+    const steps = {};
+    let sink = 0;
+    for (const [side, offset] of [['L', 0], ['R', 0.5]]) {
+      const leg = legs[side];
+      const s = foot((phase + offset) % 1, g, size);
+      // Feet a little apart and one a touch ahead while standing.
+      const step = { f: s.f * w + (side === 'L' ? 0.035 : -0.025) * still, u: s.u * w, pitch: s.pitch * w };
+      steps[side] = step;
+      // Sink the hips far enough for both legs to reach.
+      joint.copy(leg.from).applyQuaternion(bone.hips.quaternion).add(bone.hips.position);
+      const ahead = joint.z - (leg.ankle.z - step.f);
+      const reach = (leg.thigh + leg.shin) * 0.996;
+      const high = leg.ankle.y + step.u + Math.sqrt(Math.max(0, reach * reach - ahead * ahead));
+      sink = Math.max(sink, joint.y - high);
+    }
+    bone.hips.position.y -= sink;
+    plant('L', steps.L);
+    plant('R', steps.R);
+
+    const beat = Math.cos(2 * Math.PI * phase); // 1 as the left heel lands
+    const breathe = Math.sin(time * 1.7 + seed * 3);
+    for (const side of ['L', 'R']) {
+      const way = side === 'L' ? -1 : 1; // arms swing against their own leg
+      let arm = (way * beat * g.arm - 0.03) * w + Math.sin(time * 0.6 + seed + way) * 0.03 * still + breathe * 0.008;
+      let elbow = (g.elbow + g.bend * Math.max(0, way * beat)) * w + (0.1 + 0.12 * (stance - 0.9) * 4) * still;
+      if (talking && side === 'R' && state !== 3) { // talking with a hand
+        arm += 0.22 + Math.sin(time * 2.6 + seed) * 0.1;
+        elbow += 0.85 + Math.sin(time * 4.1) * 0.22;
+      }
       if (kind === 'waiter' && side === 'L') [arm, elbow] = [0.15, 1.35];
       if (kind === 'control' && side === 'R') [arm, elbow] = [0.55, 0.8];
       if (side === 'R' && state === 3) [arm, elbow] = [2.1 - Math.max(0, swing) * 3.2 + Math.sin(time * 9) * 0.25, 0.35];
@@ -264,15 +355,18 @@ export function makePerson(id, template, { kind }) {
       bend(bone[`upperarm${side}`], arm, rest[side].upper);
       bend(bone[`forearm${side}`], elbow, rest[side].fore);
     }
-    const breathe = Math.sin(time * 1.7 + seed * 3);
-    bone.hips.position.copy(hips);
-    bone.hips.position.y += Math.abs(Math.cos(phase)) * 0.018 * stride - 0.012 * stride;
-    bone.hips.position.x += Math.sin(time * 0.5 + seed) * 0.008 * (1 - stride); // shifting weight
-    bend(bone.spine, -0.05 * stride + breathe * 0.006);
-    bend(bone.chest, breathe * 0.012);
+
+    // The chest turns against the hips and the head stays on where it is going.
+    const forward = g.lean * w;
+    bone.spine.rotation.set(-forward * 0.6 + breathe * 0.006, -yaw * 0.6, -tip * 0.5);
+    bone.chest.rotation.set(-forward * 0.4 + breathe * 0.012, -yaw * 1.1, -tip * 0.6);
     const glance = state === 0 ? Math.sin(time * 0.5 + seed * 3) * 0.4 : 0;
-    bone.neck.rotation.set(0, glance * 0.45, 0);
-    bone.head.rotation.set(talking ? Math.sin(time * 3.1) * 0.05 : 0, glance * 0.55, talking ? Math.sin(time * 2.3) * 0.05 : 0);
+    bone.neck.rotation.set(forward * 0.5, yaw * 0.4 + glance * 0.45, tip * 0.3);
+    bone.head.rotation.set(
+      forward * 0.3 + (talking ? Math.sin(time * 3.1) * 0.05 : 0),
+      yaw * 0.3 + glance * 0.55,
+      (talking ? Math.sin(time * 2.3) * 0.05 : 0) + Math.sin(time * 0.21 + seed * 5) * 0.03,
+    );
     const blink = (time + seed * 1.7) % 3.6;
     face(0, blink < 0.16 ? Math.sin((blink / 0.16) * Math.PI) : 0);
     face(1, talking ? 0.12 + Math.abs(Math.sin(time * 11)) * (0.35 + 0.25 * Math.sin(time * 23)) : angry ? 0.4 : 0);
@@ -286,5 +380,5 @@ export function makePerson(id, template, { kind }) {
     }
   };
   animate(0, { moving: 0, state: 0, talking: false, shaking: false, time: 0, swing: 0, angry: false });
-  return { root, grips, animate };
+  return { root, grips, animate, bone };
 }
