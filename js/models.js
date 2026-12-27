@@ -257,7 +257,7 @@ function raccoonSkull() {
   const cheeks = [aim(-1, -0.45, -0.3), aim(1, -0.45, -0.3)];
   const sockets = [aim(-0.44, 0.13, -0.89), aim(0.44, 0.13, -0.89)];
   const near = (a, b, spread) => Math.exp(-(1 - a.dot(b)) / spread);
-  const [grey, crown, pale, mask] = [0x8a8d98, 0x55565f, 0xdcd8ce, 0x121016].map((c) => new THREE.Color(c));
+  const [grey, crown, pale, mask] = [0x8f929d, 0x5e5f69, 0xf2eee4, 0x121016].map((c) => new THREE.Color(c));
   const paint = new THREE.Color();
   const d = new THREE.Vector3();
   const v = new THREE.Vector3();
@@ -286,7 +286,7 @@ function raccoonSkull() {
     paint.copy(grey).lerp(crown, Math.min(1, ease((y - 0.06) / 0.09) * 0.8 + ease(z / 0.1) * 0.35));
     paint.lerp(pale, Math.max(patch(x, y, z, 0, -0.07, -0.2, 0.064, 0.046, 0.09, 0), patch(x, y, z, 0.085, -0.07, -0.12, 0.062, 0.038, 0.07, 0), ease((-0.092 - y) / 0.03)));
     paint.lerp(mask, Math.max(patch(x, y, z, 0.074, 0.012, -0.138, 0.062, 0.036, 0.075, -0.32), patch(x, y, z, 0.13, -0.022, -0.095, 0.05, 0.028, 0.065, -0.5)));
-    paint.lerp(pale, patch(x, y, z, 0.068, 0.07, -0.128, 0.058, 0.022, 0.07, 0.2));
+    paint.lerp(pale, patch(x, y, z, 0.068, 0.072, -0.128, 0.064, 0.027, 0.075, 0.2));
     paint.lerp(mask, (1 - ease((x - 0.008) / 0.012)) * ease((y - 0.035) / 0.03) * ease((-z - 0.07) / 0.05) * 0.8);
     // Grizzled: no two tufts quite alike.
     const speck = Math.sin(i * 12.9898) * 43758.5453;
@@ -347,7 +347,8 @@ export function raccoonHead(parent) {
     cone(face, 0xd98ba6, [s * 0.117, 0.163, -0.022], 0.036, 0.08).rotation.z = -s * 0.34;
     for (const [dy, tilt] of [[0.008, 0.16], [-0.016, -0.1]]) {
       tube(bits, 0xf4f2ee, [s * 0.095, -0.056 + dy, -0.205], 0.0018, 0.1).rotation.z = Math.PI / 2 + s * tilt;
-      tube(hairs, 0xd8d6d0, [s * 0.072, -0.087 + dy * 0.6, -0.212], 0.0009, 0.095).rotation.z = Math.PI / 2 + s * tilt;
+      // Real whiskers droop and sweep back from the snout.
+      tube(hairs, 0xd8d6d0, [s * 0.058, -0.098 + dy * 0.8, -0.205], 0.001, 0.068).rotation.set(0, s * 0.55, Math.PI / 2 - s * (0.38 - tilt));
     }
     // Eyes: white, brown iris, pupil and two glints, under a heavy lid.
     ball(cartoon, 0xffffff, [s * 0.068, 0, 0], 0.04);
@@ -667,14 +668,23 @@ export function makeGuy(style = {}) {
   tube(neck, FUR, [0, -0.13, 0.02], 0.11, 0.13);
   const head = raccoonHead(neck);
   head.scale.setScalar(1.45);
+  // Cartoon goggles and handlebars; for realism, fine wire rims and a
+  // moustache that sits under the nose instead of over it.
+  const toon = variant(neck, 'toon');
+  const real = variant(neck, 'real', false);
   for (const s of [-1, 1]) {
-    ring(neck, 0x1c1c22, [s * 0.098, 0.036, -0.315], 0.064, false);
-    box(neck, 0x1c1c22, [s * 0.19, 0.04, -0.23], [0.012, 0.012, 0.17]).rotation.y = -s * 0.42;
+    ring(toon, 0x1c1c22, [s * 0.098, 0.036, -0.315], 0.064, false);
+    box(toon, 0x1c1c22, [s * 0.19, 0.04, -0.23], [0.012, 0.012, 0.17]).rotation.y = -s * 0.42;
     // A handlebar moustache.
-    ball(neck, 0x4a2c17, [s * 0.03, -0.092, -0.335], 0.034, [1.35, 0.72, 0.8]);
-    cone(neck, 0x4a2c17, [s * 0.098, -0.096, -0.318], 0.032, 0.13).rotation.z = -s * (Math.PI / 2 - 0.3);
+    ball(toon, 0x4a2c17, [s * 0.03, -0.092, -0.335], 0.034, [1.35, 0.72, 0.8]);
+    cone(toon, 0x4a2c17, [s * 0.098, -0.096, -0.318], 0.032, 0.13).rotation.z = -s * (Math.PI / 2 - 0.3);
+    part(real, HOOP, 0xb8935a, [s * 0.106, 0.03, -0.248], [0.046, 0.046, 0.046]);
+    box(real, 0xb8935a, [s * 0.17, 0.036, -0.185], [0.005, 0.005, 0.14]).rotation.y = -s * 0.5;
+    ball(real, 0x4a2c17, [s * 0.024, -0.143, -0.318], 0.02, [1.45, 0.62, 0.8]);
+    cone(real, 0x4a2c17, [s * 0.066, -0.143, -0.306], 0.016, 0.085).rotation.z = -s * (Math.PI / 2 - 0.35);
   }
-  box(neck, 0x1c1c22, [0, 0.05, -0.318], [0.07, 0.012, 0.012]);
+  box(toon, 0x1c1c22, [0, 0.05, -0.318], [0.07, 0.012, 0.012]);
+  box(real, 0xb8935a, [0, 0.042, -0.25], [0.122, 0.005, 0.005]);
   const hat = makeHat(neck, style.hat);
 
   const arms = {};

@@ -43,10 +43,10 @@ export class Ultra {
     r.toneMappingExposure = theme.exposure ?? 1.05;
     this.env = environment(r, theme);
     view.scene.environment = this.env.texture;
-    view.scene.environmentIntensity = 0.5;
+    view.scene.environmentIntensity = 0.65;
     // The cartoon lights step back to being fill; the new downlights lead.
     for (const light of view.lights) {
-      const share = light.isPointLight ? 0.55 : light.isHemisphereLight ? 0.5 : 0.5;
+      const share = light.isPointLight ? 0.55 : light.isHemisphereLight ? 0.5 : 0.7;
       light.userData.cartoon = light.userData.power;
       light.userData.power *= share;
       light.intensity *= share;
