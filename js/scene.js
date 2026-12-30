@@ -874,6 +874,15 @@ export function plant(root, [x, z], i) {
   }
 }
 
+// A room's potted plants, on their own so the realistic graphics can swap them.
+export function greenery(scene, plants) {
+  const group = new THREE.Group();
+  for (const [at, i] of plants) plant(group, at, i);
+  bakeStatic(group, { ink: 'thin', casts: true });
+  group.userData.plants = plants;
+  scene.add(group);
+}
+
 // ------------------------------------------------------------------ outdoors
 export function sky(root, color) {
   const geometry = new THREE.SphereGeometry(70, 32, 20);
@@ -1119,7 +1128,7 @@ export function buildScene(level) {
   for (const s of look.strings || []) fairyLights(props, s);
   for (const n of look.neon || []) neonTube(props, glows, n);
   (look.balloons || []).forEach((at, i) => balloons(props, at, i));
-  (look.plants || []).forEach((at, i) => plant(props, at, i));
+  greenery(scene, (look.plants || []).map((at, i) => [at, i]));
 
   // Dance floor.
   const cols = [0xff5d8f, 0x49b6ff, 0xffd23f, 0x7be04a];

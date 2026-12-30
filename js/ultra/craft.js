@@ -183,6 +183,55 @@ export function slab(outline, depth, bevel = 0.003) {
   return g;
 }
 
+// A leaf, or a strip of peel: a surface laid along `path`, reaching `width(t)`
+// to each side, its edges folded up by `cup`. `side(t)` says which way is
+// across, `notch(t)` cuts splits into the margin, `lift` moves it off the path
+// and `paint(t, v)` colours it (v runs from -1 to 1 across).
+export function blade(path, width, { along = 16, across = 6, side = null, cup = 0, lift = 0, notch = null, paint }) {
+  const curve = new THREE.CatmullRomCurve3(path.map((p) => (p.isVector3 ? p : V(...p))));
+  const position = [];
+  const color = [];
+  const index = [];
+  const at = new THREE.Vector3();
+  const ahead = new THREE.Vector3();
+  const aside = new THREE.Vector3();
+  const up = new THREE.Vector3();
+  for (let i = 0; i <= along; i++) {
+    const t = i / along;
+    curve.getPointAt(t, at);
+    curve.getTangentAt(t, ahead);
+    if (side) aside.copy(side(t));
+    else aside.set(-ahead.z, 0, ahead.x);
+    if (aside.lengthSq() < 1e-6) aside.set(1, 0, 0);
+    aside.normalize();
+    up.crossVectors(aside, ahead).normalize();
+    const w = width(t);
+    for (let j = 0; j <= across; j++) {
+      const v = (j / across) * 2 - 1;
+      let reach = v;
+      if (notch && Math.abs(v) > 0.3) reach = Math.sign(v) * (0.3 + (Math.abs(v) - 0.3) * (1 - notch(t)));
+      const rise = cup * reach * reach * w + lift;
+      position.push(at.x + aside.x * reach * w + up.x * rise, at.y + aside.y * reach * w + up.y * rise, at.z + aside.z * reach * w + up.z * rise);
+      const c = paint(t, v);
+      const tone = typeof c === 'number' ? hex(c) : c;
+      color.push(tone.r, tone.g, tone.b);
+    }
+  }
+  const row = across + 1;
+  for (let i = 0; i < along; i++) {
+    for (let j = 0; j < across; j++) {
+      const a = i * row + j;
+      index.push(a, a + 1, a + row, a + 1, a + row + 1, a + row);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(position, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(color, 3));
+  g.setIndex(index);
+  g.computeVertexNormals();
+  return g;
+}
+
 // The inside of an open shell: the same surface seen from the other side.
 export function inside(geometry) {
   const g = geometry.clone();
@@ -256,7 +305,9 @@ export function place(object, { at = [0, 0, 0], turn = [0, 0, 0], size = [1, 1, 
 
 // Collects painted shapes and welds them into one mesh.
 export class Piece {
-  constructor() {
+  // `material` draws the welded mesh (the usual painted one if not given).
+  constructor(material = null) {
+    this.material = material;
     this.parts = [];
     this.extras = [];
   }
@@ -319,7 +370,7 @@ export class Piece {
       out.setAttribute('color', new THREE.Float32BufferAttribute(color, 3));
       out.setAttribute('surface', new THREE.Float32BufferAttribute(surface, 4));
       out.setIndex(index);
-      const mesh = new THREE.Mesh(out, painted(false));
+      const mesh = new THREE.Mesh(out, this.material || painted(false));
       mesh.castShadow = mesh.receiveShadow = true;
       group.add(mesh);
     }

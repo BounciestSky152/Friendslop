@@ -410,14 +410,22 @@ export function curlTail(tail, time, lift = 1, spacing = 0.062) {
 function wear(body, head, flair) {
   const gold = 0xffc93c;
   switch (flair) {
-    case 'shades':
+    case 'shades': {
+      // Cartoon blocks; for realism, dark glass in a thin gold frame.
+      const toon = variant(head, 'toon');
+      const real = variant(head, 'real', false);
       for (const s of [-1, 1]) {
-        box(head, 0x14101c, [s * 0.07, 0.028, -0.232], [0.102, 0.058, 0.016]);
-        box(head, 0x8fd8ff, [s * 0.086, 0.044, -0.243], [0.028, 0.01, 0.004]);
-        box(head, 0x14101c, [s * 0.13, 0.036, -0.18], [0.012, 0.012, 0.11]).rotation.y = -s * 0.5;
+        box(toon, 0x14101c, [s * 0.07, 0.028, -0.232], [0.102, 0.058, 0.016]);
+        box(toon, 0x8fd8ff, [s * 0.086, 0.044, -0.243], [0.028, 0.01, 0.004]);
+        box(toon, 0x14101c, [s * 0.13, 0.036, -0.18], [0.012, 0.012, 0.11]).rotation.y = -s * 0.5;
+        ball(real, 0x07060a, [s * 0.066, 0.024, -0.196], 0.036, [1.2, 0.82, 0.2]).userData.surface = 'eye';
+        part(real, HOOP, 0xd9b45b, [s * 0.066, 0.024, -0.199], [0.044, 0.031, 0.044]);
+        box(real, 0xd9b45b, [s * 0.128, 0.032, -0.158], [0.005, 0.005, 0.1]).rotation.y = -s * 0.55;
       }
-      box(head, 0x14101c, [0, 0.046, -0.234], [0.05, 0.012, 0.012]);
+      box(toon, 0x14101c, [0, 0.046, -0.234], [0.05, 0.012, 0.012]);
+      box(real, 0xd9b45b, [0, 0.034, -0.203], [0.05, 0.005, 0.005]);
       break;
+    }
     case 'bow':
       for (const s of [-1, 1]) cone(body, 0xe63956, [s * 0.052, 0.33, -0.345], 0.046, 0.095).rotation.z = s * Math.PI / 2;
       ball(body, 0x9b1f36, [0, 0.33, -0.35], 0.023);
@@ -1476,6 +1484,7 @@ export function makeGadget(type) {
       part(g, PEBBLE, 0, [Math.cos(a) * r, 0.5 + (i % 3) * 0.45, Math.sin(a) * r], [0.7, 0.55, 0.7], puff);
     }
   }
+  g.userData.gadget = type; // the realistic graphics have their own
   if (type === 'stink') return g;
   madeOf(g, {}, 'glossy');
   return bake(g, { ao: true });

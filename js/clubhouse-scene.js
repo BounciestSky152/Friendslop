@@ -3,7 +3,7 @@
 import * as THREE from '../vendor/three.module.js';
 import { box, tube, ball, cone, bakeStatic, makeRaccoon, makeGadget, stretch } from './models.js';
 import { mat, toon, glow } from './look.js';
-import { hang, lit, floorTexture, fairyLights, plant, rug, sky, town, keyLight } from './scene.js';
+import { hang, lit, floorTexture, fairyLights, greenery, rug, sky, town, keyLight } from './scene.js';
 import { COATS, HATS } from './progress.js';
 import { venueById } from './venues/index.js';
 
@@ -202,7 +202,7 @@ export function buildClubhouse(level, campaign) {
   ['banana', 'mouse', 'banana'].forEach((type, i) => {
     const item = makeGadget(type);
     item.position.set(4.05 + i * 0.75, 0.97, -5.15);
-    props.add(item);
+    scene.add(item); // on its own, so the realistic graphics can swap it
   });
   const extras = [[4.8, 0.9, -5.55, Math.PI, 'shades', 0x2b2a33], [5.55, 0.55, 1.7, Math.PI / 2, 'wizard', 0x8a2be2]].map(
     ([x, y, z, yaw, flair, color], i) => {
@@ -218,10 +218,7 @@ export function buildClubhouse(level, campaign) {
   fairyLights(props, [-6.9, -5.8, 6.9, -5.8]);
   fairyLights(props, [-6.9, -5.8, -6.9, 5.8]);
   fairyLights(props, [6.9, -5.8, 6.9, 5.8]);
-  plant(props, [-6.4, -5.3], 1);
-  plant(props, [6.4, -5.3], 2);
-  plant(props, [-6.4, 5.3], 3);
-  plant(props, [6.4, 5.3], 4);
+  greenery(scene, [[[-6.4, -5.3], 1], [[6.4, -5.3], 2], [[-6.4, 5.3], 3], [[6.4, 5.3], 4]]);
   // Washing, strung up along the side fence.
   for (const z of [-4.6, -0.9]) tube(props, 0x5a3a20, [-6.7, 1.4, z], 0.05, 2.8);
   stretch(tube(props, 0x1c1424, [0, 0, 0], 0.01, 1), new THREE.Vector3(-6.7, 2.75, -4.6), new THREE.Vector3(-6.7, 2.75, -0.9), 0.01);

@@ -11,6 +11,8 @@ import { SURFACES, surfaceFor } from './surfaces.js';
 import { loadPerson, makePerson } from './people.js';
 import { Studio, framed, sitter } from './portraits.js';
 import { realItem, salver } from './items.js';
+import { realPlant } from './garden.js';
+import { realGadget } from './gizmos.js';
 
 const GOLD = new THREE.Color(0xd9a93c);
 const WHITE = new THREE.Color(0xffffff);
@@ -169,6 +171,44 @@ export class Ultra {
     });
   }
 
+  // Real leaves in real pots where the cartoon plants stood.
+  replant(o) {
+    const garden = new THREE.Group();
+    for (const [[x, z], i] of o.userData.plants) {
+      const plant = realPlant(i);
+      plant.position.set(x, 0, z);
+      plant.rotation.y = i * 1.9;
+      garden.add(plant);
+    }
+    garden.traverse((m) => {
+      this.seen.add(m);
+      if (m.isMesh) m.userData.static = true; // the downlights draw their shadows once
+    });
+    for (const child of o.children) this.set(child, 'visible', false);
+    o.add(garden);
+    this.undo.push(() => o.remove(garden));
+  }
+
+  // A Black Market gadget for real, on a counter or out in the room.
+  rig(o) {
+    const real = realGadget(o.userData.gadget);
+    if (!real) return;
+    o.traverse((m) => { if (m.isMesh) this.set(m, 'visible', false); });
+    const parts = [[o, real.body], [o.userData.key, real.key]].filter(([home, part]) => home && part);
+    for (const [home, part] of parts) {
+      part.traverse((m) => this.seen.add(m));
+      home.add(part);
+      this.small.add(part);
+      this.undo.push(() => {
+        this.small.delete(part);
+        home.remove(part);
+      });
+    }
+    const furry = []; // listed first: a coat of fur is itself a mesh with a surface
+    real.body.traverse((m) => { if (m.isMesh && m.geometry.attributes.surface) furry.push(m); });
+    for (const m of furry) this.grow(m);
+  }
+
   // An oil painting in a gilt frame, over the cartoon one.
   hang(o) {
     const { i, w, h, venue } = o.userData.portrait;
@@ -196,6 +236,8 @@ export class Ultra {
     if (u.person) this.realize(o);
     if (u.portrait) this.hang(o);
     if (u.item) this.swap(o);
+    if (u.plants) this.replant(o);
+    if (u.gadget) this.rig(o);
     if (u.style) this.set(o, 'visible', u.style === 'real');
     if (u.outline || u.fakeShade) this.set(o, 'visible', false);
     if (u.dance) { // the dance floor: lit glass rather than paint
